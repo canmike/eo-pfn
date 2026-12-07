@@ -62,3 +62,32 @@ The PhiSat-2 / Sentinel-2 paired dataset (453 scenes, 80,536 patches, Dynamic Wo
 - image: `s2_phisat2_pairs/<id>/patches_coregistered_to_s2/<patch>_sentinel2_10m.tif` (12 bands, 128 × 128, uint16; reflectance = (DN − 1000) / 10000)
 - label: `s2_phisat2_pairs/<id>/labels_coregistered_to_s2/<patch>_dynamicworld_10m.tif`, band 1 (classes 0–8, 255 = ignore)
 - splits: `splits/terraverse_split.csv`; patch index: `overview/patches.parquet`
+
+Paths are set in `configs/data.yaml`: `dataset_root` (the dataset above, never written to) and `data_root` (our own data, `$SCRATCH_DLR/eo-pfn-data`). `eo_pfn.config.DataConfig.check_writable_path` refuses any output path inside `dataset_root`, and every script uses it.
+
+### AlphaEarth embeddings
+
+[AlphaEarth Foundations](https://developers.google.com/earth-engine/datasets/catalog/GOOGLE_SATELLITE_EMBEDDING_V1_ANNUAL) (AEF) annual embeddings for each Sentinel-2 scene crop, from the public [Source Cooperative mirror](https://source.coop/tge-labs/aef). Each scene gets the AEF layer of its Sentinel-2 year. AEF is published for 2017–2025 (checked 2026-12-07), so the 279 scenes from 2026 have no embeddings yet.
+
+```bash
+python scripts/01_download_aef.py --limit 3   # pilot on a login node (~1 min per scene)
+sbatch jobs/download_aef.sbatch               # all scenes, 4 in parallel (~1–2 h); resubmit to retry failures
+```
+
+Rerun the script when the 2026 layer is published: add 2026 to `aef.years` in `configs/data.yaml`. Existing files are skipped.
+
+```
+eo-pfn-data/aef/
+├── <product_id>/aef_<product_id>_<year>_10m.tif   64 bands (A00–A63), int8, nodata −128, zstd
+├── manifest.csv                                    one row per scene: year, tiles used, valid fractions, size, status
+└── aef_index.csv                                   cached AEF tile index (800 MB)
+```
+
+- **Grid:** each file has exactly the CRS, transform and shape of `sentinel2/sentinel2_<id>_12bands_10m.tif`. A patch is cut with the same pixel window as in the S2 crop: compute it from the patch GeoTIFF's transform.
+- **Values:** int8 as published. Dequantise with `eo_pfn.data.aef.dequantize`: `x = sign(v) · (|v| / 127.5)²`, with −128 → NaN. The 64-D vectors then have unit length.
+- **Nodata:** set wherever the S2 crop has no data (the zero border), and where AEF itself has gaps (`aef_valid_fraction` in the manifest).
+- **How it is copied:**
+  - the script reads only the scene windows of the remote COGs, with blocks fetched in parallel over HTTP/2;
+  - it reprojects with nearest neighbour onto the S2 grid. That is an exact copy where the UTM zones match, and keeps the int8 values unblended where they don't;
+  - scenes covered by several tiles are mosaicked.
+- **Time:** AEF annual embeddings summarise the whole calendar year, not the S2 acquisition date.

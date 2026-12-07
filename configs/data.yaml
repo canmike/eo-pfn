@@ -1,0 +1,14 @@
+# Data settings shared by the scripts in scripts/. Every script also accepts --data-root.
+
+# PhiSat-2 / Sentinel-2 paired dataset (colleague's folder). READ-ONLY: nothing is ever written here.
+dataset_root: /dss/dsstbyfs02/scratch/06/di24luf/phiesta
+
+# Our own downloads and derived data, outside git.
+data_root: /dss/dsstbyfs02/scratch/09/di24jef/eo-pfn-data
+
+aef:
+  # AlphaEarth Foundations annual embeddings (Google Satellite Embedding V1), public Source Cooperative mirror
+  # of gs://alphaearth_foundations/satellite_embedding/v1/annual/.
+  index_url: https://data.source.coop/tge-labs/aef/v1/annual/aef_index.csv
+  # Years published so far (checked 2026-12-07). Scenes from other years are skipped.
+  years: [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
