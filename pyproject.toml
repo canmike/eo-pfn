@@ -1,0 +1,38 @@
+[project]
+name = "eo-pfn"
+version = "0.1.0"
+description = "Frozen TerraMind + Prior-Fitted Network for Earth observation segmentation."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Can Michael Hucko" }]
+requires-python = "==3.12.*"
+dependencies = [
+    # Data: GeoTIFF patches, the parquet patch index and CSV splits
+    "numpy>=2.2",
+    "pandas>=2.2",
+    "pyarrow>=19",
+    "pyyaml>=6.0",
+    "rasterio>=1.4",
+    "requests>=2.32",
+    # Model and training
+    "lightning>=2.6",
+    "terratorch>=1.2",
+    "torch>=2.9",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.3"]
+
+[build-system]
+requires = ["uv_build>=0.9.26,<0.10"]
+build-backend = "uv_build"
+
+[tool.uv]
+# On terrabyte: `module load uv/0.9.26` (done by jobs/env.sh).
+required-version = ">=0.9.26,<0.10"
+# Always use uv's own CPython build (pinned in .python-version), never a system or module Python.
+python-preference = "only-managed"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
