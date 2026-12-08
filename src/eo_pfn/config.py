@@ -19,6 +19,14 @@ class DataConfig:
 
     # Fixed layout inside data_root (see docs/SETUP.md).
     @property
+    def s2_lc_root(self) -> Path:
+        """Our copy of the dataset's S2 land-cover part (S2 10 m patches, Dynamic World 10 m labels, splits, index).
+
+        Same layout as dataset_root, so paths relative to the dataset work under either root.
+        """
+        return self.data_root / "phiesta_s2_lc"
+
+    @property
     def aef_dir(self) -> Path:
         return self.data_root / "aef"
 

@@ -3,8 +3,10 @@
 # PhiSat-2 / Sentinel-2 paired dataset (colleague's folder). READ-ONLY: nothing is ever written here.
 dataset_root: /dss/dsstbyfs02/scratch/06/di24luf/phiesta
 
-# Our own downloads and derived data, outside git.
-data_root: /dss/dsstbyfs02/scratch/09/di24jef/eo-pfn-data
+# Our own downloads and derived data, outside git, on the pn49cu-dss-0008 DSS container (not purged, no backup):
+#   phiesta_s2_lc/  copy of the dataset's S2 land-cover part (same layout as dataset_root; see docs/SETUP.md)
+#   aef/            AlphaEarth embeddings per S2 scene crop
+data_root: /dss/dsstbyfs02/pn49cu/pn49cu-dss-0008/di24jef/eo-pfn-data
 
 aef:
   # AlphaEarth Foundations annual embeddings (Google Satellite Embedding V1), public Source Cooperative mirror

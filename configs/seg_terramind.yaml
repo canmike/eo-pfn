@@ -1,0 +1,16 @@
+# Experiment 1: TerraMind-base + UNet decoder (scripts/03_train_segmentation.py).
+# Encoder input: raw S2 DN standardised with TerraMind's S2L2A stats, resized 128 -> 224 (eo_pfn.models.terramind).
+model:
+  decoder_channels: [512, 256, 128, 64]   # fasteo-uq recipe
+  head_dropout: 0.1
+train:
+  epochs: 30
+  batch_size: 32
+  lr: 1.0e-4            # neck + decoder + head
+  lr_encoder: 1.0e-5    # encoder, only without --freeze-encoder
+  weight_decay: 0.01
+  warmup_epochs: 1
+  grad_clip: 1.0
+  precision: bf16-mixed
+  num_workers: 24       # SLURM_CPUS_PER_TASK wins; 2 are kept for the main process
+  seed: 0

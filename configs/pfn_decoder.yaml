@@ -1,0 +1,31 @@
+# Decoder PFN (main model of experiments 3 and 4): scripts/05_train_pfn.py --model decoder
+model:            # eo_pfn.models.pfn_decoder.DecoderPFNConfig
+  in_dim: 768
+  dim: 256
+  heads: 8
+  ffn_dim: 1024
+  pixel_layers: 2
+  decoder_layers: 9
+  n_slots: 10
+sampler:          # eo_pfn.data.episodes.PatchEpisodeSampler
+  p_local: 0.7          # scene-local episodes; the rest are global (support from other scenes)
+  p_class_subset: 0.3   # episodes restricted to a random subset (>= 2) of the support classes
+  min_pixels: 16        # a support class needs >= 16 labelled pixels
+loss:             # Mask2Former weights, summed over all 10 predictions (deep supervision)
+  w_bce: 5.0
+  w_dice: 5.0
+  w_ce: 2.0
+train:
+  steps: 40000
+  batch_size: 8         # episodes per step
+  n_support: [1, 16]    # support patches per episode, drawn per step
+  n_targets: 4          # target patches per episode (share the support)
+  lr: 1.0e-4
+  weight_decay: 0.05
+  warmup_steps: 1000
+  grad_clip: 1.0
+  log_every: 50
+  eval_every: 2000
+  seed: 0
+eval:
+  val_max_targets: 4    # targets per val scene in the in-training validation (P1, k = 4, seed 0)

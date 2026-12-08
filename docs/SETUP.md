@@ -19,12 +19,13 @@ Compared with eo-outer-context, the direct dependencies leave out the data-downl
 
 ## Storage
 
-Everything lives on scratch, where files older than about 30 days can be deleted and nothing is backed up. So everything must be rebuildable:
+The code and the environment live on scratch, where files older than about 30 days can be deleted and nothing is backed up, so they must be rebuildable. Downloaded data lives on the project DSS container `pn49cu-dss-0008`, which is not purged (but not backed up either):
 
-| What | Where | If scratch deletes it |
+| What | Where | If it is lost |
 |---|---|---|
 | Repo | `$SCRATCH_DLR/eo-pfn` | Clone again from GitHub (push regularly) |
 | Virtual environment | `<repo>/.venv` (~8 GB) | `uv sync --locked` (minutes) |
+| Data (`data_root`) | `/dss/dsstbyfs02/pn49cu/pn49cu-dss-0008/di24jef/eo-pfn-data` | Not purged; rerun `scripts/01_download_aef.py` if lost |
 | uv cache | `$SCRATCH_DLR/.cache/uv` (shared with eo-outer-context) | uv downloads it again |
 | uv's Python | `~/.local/share/uv/python` (~200 MB, home) | Not purged |
 
@@ -63,7 +64,27 @@ The PhiSat-2 / Sentinel-2 paired dataset (453 scenes, 80,536 patches, Dynamic Wo
 - label: `s2_phisat2_pairs/<id>/labels_coregistered_to_s2/<patch>_dynamicworld_10m.tif`, band 1 (classes 0–8, 255 = ignore)
 - splits: `splits/terraverse_split.csv`; patch index: `overview/patches.parquet`
 
-Paths are set in `configs/data.yaml`: `dataset_root` (the dataset above, never written to) and `data_root` (our own data, `$SCRATCH_DLR/eo-pfn-data`). `eo_pfn.config.DataConfig.check_writable_path` refuses any output path inside `dataset_root`, and every script uses it.
+Paths are set in `configs/data.yaml`: `dataset_root` (the dataset above, never written to) and `data_root` (our own data, `/dss/dsstbyfs02/pn49cu/pn49cu-dss-0008/di24jef/eo-pfn-data`). `eo_pfn.config.DataConfig.check_writable_path` refuses any output path inside `dataset_root`, and every script uses it.
+
+### Our copy of the S2 land-cover part
+
+The colleague's folder is 2.2 TB on scratch, so it may be purged. The part needed for S2 land-cover segmentation is copied to `<data_root>/phiesta_s2_lc/` (`DataConfig.s2_lc_root`). The copy was made on 2026-12-08: 161,352 files, 29.2 GB, with the MD5 checksum of every file matching. It uses the same layout as the original, so the dataset README and its loading example work with this folder as root:
+
+```
+phiesta_s2_lc/
+├── README.md, phisat2_acquisitions.csv, SUBSET.md (what was copied)
+├── overview/patches.parquet, overview/stats.json
+├── splits/                                        all split files
+└── s2_phisat2_pairs/
+    ├── s2_coreg_shifts.csv
+    └── <id>/
+        ├── patches_coregistered_to_s2/<patch>_sentinel2_10m.tif     80,536 S2 patches
+        └── labels_coregistered_to_s2/
+            ├── <patch>_dynamicworld_10m.tif                         80,348 labels (scene 000004269 has none)
+            └── labels_summary_<id>.csv                              patch-level classes and fractions
+```
+
+The copy leaves out PhiSat-2 imagery, the 5 m labels, canopy height and built-up labels, full scene crops and processing intermediates. The AEF download reads the full S2 scene crops, so it still uses `dataset_root`.
 
 ### AlphaEarth embeddings
 

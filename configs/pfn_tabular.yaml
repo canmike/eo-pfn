@@ -1,0 +1,30 @@
+# Tabular PFN (reference, trained without feature shuffling): scripts/05_train_pfn.py --model tabular
+# Rows = pixels with bilinearly upsampled TerraMind embeddings (eo_pfn.data.features).
+model:            # eo_pfn.models.pfn.PFNConfig
+  in_dim: 768
+  dim: 512
+  depth: 12
+  heads: 8
+  mlp_ratio: 4
+  n_slots: 10
+sampler:          # eo_pfn.data.episodes.EpisodeSampler
+  p_local: 0.7
+  p_class_subset: 0.3
+  k_local: [1, 16]      # context patches, scene-local episodes
+  k_global: [8, 64]     # context patches, global episodes (class-balanced pixels)
+  n_query_patches: 4
+train:
+  steps: 50000
+  batch_size: 16
+  n_context: [256, 4096]   # context pixels, drawn per step
+  n_query: 2048
+  lr: 1.0e-4
+  weight_decay: 0.01
+  warmup_steps: 2000
+  grad_clip: 1.0
+  log_every: 50
+  eval_every: 2500
+  seed: 0
+eval:
+  val_max_targets: 4
+  n_context: 4096
