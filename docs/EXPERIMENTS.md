@@ -85,7 +85,7 @@ Every method gets the same task:
 
 | Control | What it does | Expected |
 |---|---|---|
-| Label shuffle | each support patch gets another patch's label map | mIoU falls to the majority level; otherwise the model ignores its context |
+| Label shuffle | the support's label maps are permuted among its own patches: same scene and class statistics, image–label correspondence broken | mIoU falls to about the class-prior (majority) level; otherwise the model ignores the correspondence |
 | Context-size sweep | pixel methods with 256 / 1,024 / 4,096 pixels; k = 1 → 16 for all | mIoU rises with context |
 | Feature permutation | evaluation with 5 random permutations | exp-3 model collapses; exp-4 model unaffected |
 | Random rotation | evaluation with 2 random orthogonal rotations | stronger proxy for a different encoder |

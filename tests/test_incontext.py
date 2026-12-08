@@ -51,7 +51,13 @@ def test_label_shuffle_and_methods():
     data = _data()
     rows = np.array([0, 1, 2])
     sl = shuffled_labels(data, rows, seed=0)
-    assert sl.shape == (3, 128, 128) and not torch.equal(sl, data.labels[:3])
+    assert sl.shape == (3, 128, 128)
+    # a permutation of the same maps, no image keeps its own
+    match = [[torch.equal(sl[i], data.labels[j]) for j in rows] for i in range(3)]
+    assert all(sum(m) == 1 for m in match) and not any(match[i][i] for i in range(3))
+    one = shuffled_labels(data, np.array([4]), seed=0)
+    assert not torch.equal(one[0], data.labels[4]) and torch.equal(one[0].flatten().sort().values,
+                                                                   data.labels[4].flatten().sort().values)
     tasks = p1_tasks(data, k=4, seeds=[0], max_targets=2)
     for m in (KNNMethod(n_context=512), LogRegMethod(n_context=512, iters=20), MajorityMethod(n_context=512)):
         res = run(m, tasks, data, data)

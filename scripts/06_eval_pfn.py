@@ -11,7 +11,7 @@ Protocols (identical support for every method; docs/EXPERIMENTS.md):
 - P2 global context: 16 train patches covering every class (per seed), all patches of the split as targets, 3 seeds;
   pixel methods use 4,096 class-balanced support pixels.
 - Context-size sweep (pixel methods): P1 k = 16 with 256 / 1,024 / 4,096 pixels.
-- Controls on P1 k = 16: support label maps of other patches (label shuffle); feature permutation (5) and random
+- Controls on P1 k = 16: label maps permuted among the support patches (label shuffle); feature permutation (5) and random
   rotation (2) of the feature dims for the PFNs.
 Output: <data_root>/runs/<out>/results_<split>.json and results_<split>.md.
 

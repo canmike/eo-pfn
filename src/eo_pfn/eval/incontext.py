@@ -7,7 +7,8 @@ grids and label maps, and returns class maps (T, 128, 128) for the targets:
   support patches (uniformly for P1, class-balanced for P2) with the same seed, so they see identical pixels;
 - the linear probe ignores the support (trained on all train pixels).
 
-Controls: `label_shuffle` gives each support patch the label map of another patch; `FeatureTransform` permutes or
+Controls: `label_shuffle` permutes the label maps among the task's support patches (same class
+statistics, image-label correspondence broken); `FeatureTransform` permutes or
 rotates the feature dimensions of support and targets alike.
 
 Written by a Claude agent (Claude Code), 2026-12-08.
@@ -277,10 +278,19 @@ class LinearProbeMethod:
 
 
 def shuffled_labels(support: SplitData, rows: np.ndarray, seed: int) -> torch.Tensor:
-    """Control: the label maps of other random patches of the split (image-label correspondence broken)."""
-    rng = np.random.default_rng([seed, 7919])
-    other = rng.choice(np.setdiff1d(np.arange(len(support.labels)), rows), size=len(rows), replace=False)
-    return support.labels[torch.as_tensor(other, device=support.labels.device)]
+    """Control: the support's label maps with the image-label correspondence broken, label statistics kept.
+
+    The label maps are permuted among the task's own support patches without fixed points (a cyclic shift of a random
+    order), so every image gets another support patch's map from the same scene. With a single support patch its map
+    is rotated by 90 degrees and flipped instead.
+    """
+    labels = support.labels[torch.as_tensor(rows, device=support.labels.device)]
+    if len(rows) == 1:
+        return torch.rot90(labels, 1, (-2, -1)).flip(-1)
+    order = np.random.default_rng([seed, 7919]).permutation(len(rows))
+    src = np.empty(len(rows), dtype=np.int64)
+    src[order] = np.roll(order, 1)          # image order[i] gets the map of order[i - 1]
+    return labels[torch.as_tensor(src, device=labels.device)]
 
 
 def run(method, tasks: list[Task], support: SplitData, target: SplitData, label_shuffle: bool = False) -> dict:
