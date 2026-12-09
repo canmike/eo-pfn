@@ -16,4 +16,6 @@ set -eo pipefail
 cd "$SLURM_SUBMIT_DIR"
 source jobs/env.sh
 
+export TABPFN_NO_BROWSER=1   # experiment 8: weights load from a local file, never from the network
+
 srun python -I scripts/06_eval_pfn.py "$@"

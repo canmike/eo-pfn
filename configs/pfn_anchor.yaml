@@ -1,0 +1,33 @@
+# Anchor PFN (experiment 7): scripts/09_train_pfn_similarity.py --model anchor
+# Rows = pixels, columns = 32 support anchors; inputs are only cosine similarities to the anchors.
+model:            # eo_pfn.models.pfn_anchor.AnchorPFNConfig (~13.6 M parameters)
+  n_slots: 10
+  n_anchors: 32
+  dim: 256
+  depth: 12
+  heads: 8
+  ffn_dim: 1024
+  query_chunk: 2048     # query pixels per chunk at inference
+sampler:          # eo_pfn.data.episodes.EpisodeSampler (same episodes as the tabular PFN)
+  p_local: 0.7
+  p_class_subset: 0.3
+  k_local: [1, 16]      # context patches, scene-local episodes
+  k_global: [8, 64]     # context patches, global episodes (class-balanced pixels)
+  n_query_patches: 4
+train:
+  steps: 40000
+  batch_size: 8            # episodes per step at most ...
+  rows_per_step: 4096      # ... and min(8, 4096 // (support + query pixels)), >= 1
+  n_context: [256, 4096]   # support pixels, log-uniform per step (evaluation uses 4,096)
+  n_context_dist: loguniform
+  n_query: 256
+  lr: 1.0e-4
+  weight_decay: 0.01
+  warmup_steps: 2000
+  grad_clip: 1.0
+  log_every: 50
+  eval_every: 2000
+  seed: 0
+eval:
+  val_max_targets: 4
+  n_context: 4096

@@ -1,0 +1,32 @@
+# Similarity PFN (experiment 6): scripts/09_train_pfn_similarity.py
+# Rows = pixels with bilinearly upsampled encoder embeddings; the head sees only cosine similarities and labels.
+model:            # eo_pfn.models.pfn_similarity.SimilarityPFNConfig
+  n_slots: 10
+  k_vote: 10            # neighbours of the initial cosine-kNN vote
+  k_match: 16           # support matches per query pixel and class
+  k_rel: 8              # mean top-8 reliability statistics
+  hidden: 32
+  alpha: 1.0            # Laplace smoothing of the kNN vote
+  query_chunk: 4096
+  support_chunk: 2048
+sampler:          # eo_pfn.data.episodes.EpisodeSampler (same episodes as the tabular PFN)
+  p_local: 0.7
+  p_class_subset: 0.3
+  k_local: [1, 16]      # context patches, scene-local episodes
+  k_global: [8, 64]     # context patches, global episodes (class-balanced pixels)
+  n_query_patches: 4
+train:
+  steps: 20000          # ~3.5 k parameters: far fewer steps than the transformer PFNs
+  batch_size: 16
+  n_context: [256, 4096]   # support pixels, drawn per step
+  n_query: 2048
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  warmup_steps: 500
+  grad_clip: 1.0
+  log_every: 50
+  eval_every: 1000
+  seed: 0
+eval:
+  val_max_targets: 4    # targets per val scene in the in-training validation (P1, k = 4, seed 0)
+  n_context: 4096

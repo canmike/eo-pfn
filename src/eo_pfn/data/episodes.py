@@ -12,7 +12,9 @@ One tabular episode (see docs/EXPERIMENTS.md):
   class-balanced for global episodes);
 - queries: `n_query` valid pixels of the query patches; pixels whose class is not in the episode get QUERY_IGNORE;
 - features: pixel embeddings = bilinear upsampling of the token grid (eo_pfn.data.features), optionally with one random
-  permutation of the feature dimensions for the whole episode (`shuffle_features`, experiment 4).
+  transform of the feature dimensions for the whole episode (`feature_transform`): a permutation of the dims
+  ("permutation", experiment 4) or a Haar-random orthogonal rotation of the embedding vectors ("rotation",
+  experiment 5). Support/context and targets/queries of an episode always get the same transform.
 
 Written by a Claude agent (Claude Code), 2026-12-08.
 """
@@ -28,6 +30,29 @@ from eo_pfn.data.s2lc import IGNORE_INDEX, NUM_CLASSES, PATCH_SIZE
 
 C_MAX = 10            # label slots: 9 Dynamic World classes + 1 spare
 QUERY_IGNORE = -100   # query pixels without a slot in the episode (cross_entropy's default ignore_index)
+FEATURE_TRANSFORMS = ("none", "permutation", "rotation")
+
+
+def random_orthogonal(dim: int, n: int, gen: torch.Generator, device) -> torch.Tensor:
+    """(n, dim, dim) Haar-random orthogonal matrices: QR of Gaussian matrices with the sign fix (Mezzadri 2007)."""
+    a = torch.randn(n, dim, dim, generator=gen, device=device)
+    q, r = torch.linalg.qr(a)
+    return q * torch.sign(torch.diagonal(r, dim1=-2, dim2=-1)).unsqueeze(-2)
+
+
+def rotate_episodes(gen: torch.Generator, *xs: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    """Rotate the embedding vectors (last axis) of each episode (first axis) by its own random orthogonal matrix,
+    the same matrix for all of `xs`. Computed in float32 outside autocast, returned in the input dtype."""
+    b, d, dev = xs[0].shape[0], xs[0].shape[-1], xs[0].device
+    rot = random_orthogonal(d, b, gen, dev)
+    with torch.autocast(dev.type, enabled=False):
+        return tuple(torch.bmm(x.float().reshape(b, -1, d), rot).reshape(x.shape).to(x.dtype) for x in xs)
+
+
+def _check_transform(kind: str) -> str:
+    if kind not in FEATURE_TRANSFORMS:
+        raise ValueError(f"feature_transform must be one of {FEATURE_TRANSFORMS}, got {kind!r}")
+    return kind
 PIXELS = PATCH_SIZE * PATCH_SIZE
 
 
@@ -39,6 +64,7 @@ class EpisodeBatch:
     yq: torch.Tensor          # (B, Nq) query label slots or QUERY_IGNORE
     slot_mask: torch.Tensor   # (B, C_MAX) bool, slots used in the episode
     slot_class: torch.Tensor  # (B, C_MAX) Dynamic World class of each slot, -1 if unused
+    pc: torch.Tensor          # (B, Nc) patch row of each context pixel (similarity PFN: leave-one-patch-out)
 
 
 def weighted_choice(weights: torch.Tensor, k: int, gen: torch.Generator) -> torch.Tensor:
@@ -126,13 +152,13 @@ class EpisodeSampler:
 
     def __init__(self, feats: torch.Tensor, labels: torch.Tensor, scenes: list[tuple[str, int, int]], *,
                  p_local: float = 0.7, k_local: tuple[int, int] = (1, 16), k_global: tuple[int, int] = (8, 64),
-                 n_query_patches: int = 4, p_class_subset: float = 0.3, shuffle_features: bool = False,
+                 n_query_patches: int = 4, p_class_subset: float = 0.3, feature_transform: str = "none",
                  seed: int = 0):
         self.pf = PixelFeatures(feats)
         self.labels = labels
         self.dev = labels.device
         self.p_local, self.k_local, self.k_global = p_local, k_local, k_global
-        self.nqp, self.p_subset, self.shuffle = n_query_patches, p_class_subset, shuffle_features
+        self.nqp, self.p_subset, self.transform = n_query_patches, p_class_subset, _check_transform(feature_transform)
         self.rng = np.random.default_rng(seed)
         self.gen = torch.Generator(device=self.dev)
         self.gen.manual_seed(seed)
@@ -167,14 +193,17 @@ class EpisodeSampler:
         pq, rq, cq, lq = sample_pixels(self.labels, torch.as_tensor(qry, device=self.dev), valid, n_query, False,
                                        self.gen)
         xc, xq = self.pf.gather(pc, rc, cc), self.pf.gather(pq, rq, cq)
-        if self.shuffle:
+        if self.transform == "permutation":
             perm = torch.randperm(xc.shape[-1], generator=self.gen, device=self.dev)
             xc, xq = xc[:, perm], xq[:, perm]
-        return xc, class_to_slot[lc], xq, class_to_slot[lq], slot_mask, slot_class
+        return xc, class_to_slot[lc], xq, class_to_slot[lq], slot_mask, slot_class, pc
 
     def sample(self, batch_size: int, n_context: int, n_query: int) -> EpisodeBatch:
         parts = list(zip(*(self._episode(n_context, n_query) for _ in range(batch_size))))
-        return EpisodeBatch(*(torch.stack(p) for p in parts))
+        b = EpisodeBatch(*(torch.stack(p) for p in parts))
+        if self.transform == "rotation":  # batched: one QR call for all episodes
+            b.xc, b.xq = rotate_episodes(self.gen, b.xc, b.xq)
+        return b
 
 
 @dataclass
@@ -198,15 +227,16 @@ class PatchEpisodeSampler:
 
     Per episode: K support patches and T target patches, scene-local (probability `p_local`) or global (support from
     other scenes than the targets'); episode classes = support classes with >= `min_pixels` pixels (optionally a
-    random subset of >= 2), relabelled to random slots; optionally one random permutation of the feature dims.
-    K and T are the same for all episodes of a batch.
+    random subset of >= 2), relabelled to random slots; optionally one random permutation of the feature dims or one
+    random rotation of the embedding vectors (`feature_transform`). K and T are the same for all episodes of a batch.
     """
 
     def __init__(self, feats: torch.Tensor, labels: torch.Tensor, scenes: list[tuple[str, int, int]], *,
                  p_local: float = 0.7, p_class_subset: float = 0.3, min_pixels: int = 16,
-                 shuffle_features: bool = False, seed: int = 0):
+                 feature_transform: str = "none", seed: int = 0):
         self.feats, self.labels, self.dev = feats, labels, labels.device
-        self.p_local, self.p_subset, self.min_pixels, self.shuffle = p_local, p_class_subset, min_pixels, shuffle_features
+        self.p_local, self.p_subset, self.min_pixels = p_local, p_class_subset, min_pixels
+        self.transform = _check_transform(feature_transform)
         self.rng = np.random.default_rng(seed)
         self.gen = torch.Generator(device=self.dev)
         self.gen.manual_seed(seed)
@@ -227,7 +257,7 @@ class PatchEpisodeSampler:
         class_to_slot, slot_mask, slot_class = relabel(classes, self.rng, self.dev)
         tgt_t = torch.as_tensor(tgt, device=self.dev)
         fs, ft = self.feats[sup_t], self.feats[tgt_t]
-        if self.shuffle:
+        if self.transform == "permutation":
             perm = torch.randperm(fs.shape[-1], generator=self.gen, device=self.dev)
             fs, ft = fs[..., perm], ft[..., perm]
         ys = class_to_slot[self.labels[sup_t].long()]
@@ -236,4 +266,7 @@ class PatchEpisodeSampler:
 
     def sample(self, batch_size: int, n_support: int, n_targets: int) -> PatchEpisodeBatch:
         parts = list(zip(*(self._episode(n_support, n_targets) for _ in range(batch_size))))
-        return PatchEpisodeBatch(*(torch.stack(p) for p in parts))
+        b = PatchEpisodeBatch(*(torch.stack(p) for p in parts))
+        if self.transform == "rotation":  # batched: one QR call for all episodes
+            b.fs, b.ft = rotate_episodes(self.gen, b.fs, b.ft)
+        return b

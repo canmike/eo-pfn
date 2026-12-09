@@ -1,6 +1,6 @@
 #!/bin/bash
-# Cache frozen TerraMind-base tokens of all packed patches: sbatch jobs/extract.sbatch
-# Writes <data_root>/features/terramind_v1_base/ (~23 GB). See scripts/04_extract_features.py.
+# Cache frozen TerraMind tokens of all packed patches: sbatch jobs/extract.sbatch [--encoder terramind_v1_large]
+# Writes <data_root>/features/<encoder>/ (base: ~23 GB). See scripts/04_extract_features.py.
 # Written by a Claude agent (Claude Code), 2026-12-08.
 #SBATCH --job-name=extract
 #SBATCH --clusters=hpda2

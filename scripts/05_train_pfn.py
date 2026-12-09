@@ -3,10 +3,13 @@
 Usage:
     python scripts/05_train_pfn.py --model decoder --name pfn_decoder                     # experiment 3
     python scripts/05_train_pfn.py --model decoder --name pfn_decoder_shuffle --shuffle-features   # experiment 4
+    python scripts/05_train_pfn.py --model decoder --name pfn_decoder_rotate --feature-transform rotation  # exp 5
     python scripts/05_train_pfn.py --model tabular --name pfn_tabular                     # reference (no shuffle)
     sbatch jobs/pfn.sbatch --model decoder --name pfn_decoder [...]
 
-`--shuffle-features` draws a new random permutation of the 768 feature dims for every episode; nothing else changes.
+`--feature-transform permutation` (alias `--shuffle-features`) draws a new random permutation of the 768 feature dims
+for every episode; `--feature-transform rotation` a new Haar-random orthogonal rotation of the embedding vectors. Support
+and targets of an episode get the same transform; nothing else changes.
 Every `eval_every` steps the model is validated on fixed P1 tasks of the val split (k = 4 support patches, seed 0);
 `best.pt` keeps the best val mIoU, `last.pt` the latest state. Output: <data_root>/runs/<name>/.
 
@@ -28,17 +31,23 @@ import yaml
 from torch.utils.tensorboard import SummaryWriter
 
 from eo_pfn.config import REPO_ROOT, load_data_config
-from eo_pfn.data.episodes import EpisodeSampler, PatchEpisodeSampler
+from eo_pfn.data.episodes import FEATURE_TRANSFORMS, EpisodeSampler, PatchEpisodeSampler
 from eo_pfn.data.s2lc import PATCH_SIZE
 from eo_pfn.eval.incontext import DecoderPFNMethod, TabularPFNMethod, load_split, p1_tasks, run
 from eo_pfn.models.pfn import EOPFN, PFNConfig
 from eo_pfn.models.pfn_decoder import DecoderPFN, DecoderPFNConfig, decoder_loss
+from eo_pfn.models.pfn_anchor import AnchorPFN, AnchorPFNConfig
+from eo_pfn.models.pfn_similarity import SimilarityPFN, SimilarityPFNConfig
 from eo_pfn.models.terramind import ENCODER_NAME
 
 
 def build_model(kind: str, model_cfg: dict):
     if kind == "tabular":
         return EOPFN(PFNConfig(**model_cfg))
+    if kind == "similarity":   # trained by scripts/09_train_pfn_similarity.py
+        return SimilarityPFN(SimilarityPFNConfig(**model_cfg))
+    if kind == "anchor":       # trained by scripts/09_train_pfn_similarity.py --model anchor
+        return AnchorPFN(AnchorPFNConfig(**model_cfg))
     return DecoderPFN(DecoderPFNConfig(**model_cfg))
 
 
@@ -55,7 +64,9 @@ def main() -> None:
     ap.add_argument("--model", choices=["tabular", "decoder"], required=True)
     ap.add_argument("--config", help="default configs/pfn_<model>.yaml")
     ap.add_argument("--name", required=True)
-    ap.add_argument("--shuffle-features", action="store_true")
+    ap.add_argument("--feature-transform", choices=FEATURE_TRANSFORMS, default="none",
+                    help="random transform of the features per training episode")
+    ap.add_argument("--shuffle-features", action="store_true", help="alias of --feature-transform permutation")
     ap.add_argument("--steps", type=int)
     ap.add_argument("--eval-every", type=int)
     ap.add_argument("--data-root")
@@ -63,6 +74,10 @@ def main() -> None:
     ap.add_argument("--features-dir", help=f"default <data_root>/features/{ENCODER_NAME}")
     ap.add_argument("--device", default="cuda")
     args = ap.parse_args()
+    if args.shuffle_features:
+        if args.feature_transform not in ("none", "permutation"):
+            ap.error("--shuffle-features means --feature-transform permutation")
+        args.feature_transform = "permutation"
 
     cfg_data = load_data_config(data_root=args.data_root)
     cfg = yaml.safe_load(Path(args.config or REPO_ROOT / "configs" / f"pfn_{args.model}.yaml").read_text())
@@ -83,7 +98,7 @@ def main() -> None:
     val = load_split(features, packed, "val", dev)
     print(f"loaded train {tuple(train.feats.shape)} and val {tuple(val.feats.shape)} in {time.time() - t0:.0f} s",
           flush=True)
-    common = dict(p_local=sm["p_local"], p_class_subset=sm["p_class_subset"], shuffle_features=args.shuffle_features,
+    common = dict(p_local=sm["p_local"], p_class_subset=sm["p_class_subset"], feature_transform=args.feature_transform,
                   seed=tr["seed"])
     if args.model == "tabular":
         sampler = EpisodeSampler(train.feats, train.labels, train.scenes, k_local=tuple(sm["k_local"]),
@@ -103,11 +118,12 @@ def main() -> None:
     sched = torch.optim.lr_scheduler.LambdaLR(opt, schedule)
     val_tasks = p1_tasks(val, k=4, seeds=[0], max_targets=cfg["eval"]["val_max_targets"])
     method_cls = TabularPFNMethod if args.model == "tabular" else DecoderPFNMethod
-    meta = {"model_kind": args.model, "model_cfg": cfg["model"], "config": cfg, "shuffle_features": args.shuffle_features,
+    meta = {"model_kind": args.model, "model_cfg": cfg["model"], "config": cfg, "feature_transform": args.feature_transform,
+            "shuffle_features": args.feature_transform == "permutation",
             "features": str(features), "packed": str(packed), "params": n_params}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2))
-    print(f"run {run_dir} | {args.model} PFN, {n_params / 1e6:.1f} M params | shuffle_features "
-          f"{args.shuffle_features} | {steps} steps | {len(val_tasks)} val tasks", flush=True)
+    print(f"run {run_dir} | {args.model} PFN, {n_params / 1e6:.1f} M params | feature_transform "
+          f"{args.feature_transform} | {steps} steps | {len(val_tasks)} val tasks", flush=True)
 
     writer = SummaryWriter(str(run_dir / "tb"))
     rng = np.random.default_rng(tr["seed"])

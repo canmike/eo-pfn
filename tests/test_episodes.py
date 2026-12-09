@@ -1,5 +1,6 @@
 """Episode sampler: no leakage between context and queries, consistent slots, feature permutation."""
 import numpy as np
+import pytest
 import torch
 
 from eo_pfn.data.episodes import C_MAX, QUERY_IGNORE, EpisodeSampler, sample_pixels
@@ -64,7 +65,7 @@ def test_sampled_labels_match_pixels():
 def test_feature_shuffle_same_permutation_for_context_and_queries():
     feats, labels, scenes = _toy(dim=6)
     feats[:] = torch.arange(6, dtype=torch.float32)  # dim j holds the value j everywhere
-    s = EpisodeSampler(feats, labels, scenes, shuffle_features=True, seed=3)
+    s = EpisodeSampler(feats, labels, scenes, feature_transform="permutation", seed=3)
     b = s.sample(8, 32, 16)
     perms = set()
     for i in range(8):
@@ -73,5 +74,18 @@ def test_feature_shuffle_same_permutation_for_context_and_queries():
         assert (b.xc[i] == b.xc[i, 0]).all() and (b.xq[i] == b.xc[i, 0]).all()  # same one for context and queries
         perms.add(tuple(perm.tolist()))
     assert len(perms) > 1                                         # a new permutation per episode
-    s_off = EpisodeSampler(feats, labels, scenes, shuffle_features=False, seed=3)
+    s_off = EpisodeSampler(feats, labels, scenes, feature_transform="none", seed=3)
     assert (s_off.sample(2, 8, 8).xq[:, 0] == torch.arange(6.0)).all()
+
+
+def test_feature_rotation_same_for_context_and_queries():
+    feats, labels, scenes = _toy(dim=6)
+    ref = EpisodeSampler(feats, labels, scenes, feature_transform="none", seed=3).sample(4, 64, 32)
+    rot = EpisodeSampler(feats, labels, scenes, feature_transform="rotation", seed=3).sample(4, 64, 32)
+    assert torch.equal(ref.yc, rot.yc) and torch.equal(ref.yq, rot.yq)
+    for i in range(4):
+        r = torch.linalg.lstsq(ref.xc[i].double(), rot.xc[i].double()).solution.float()
+        assert torch.allclose(r @ r.T, torch.eye(6), atol=1e-4)
+        assert torch.allclose(ref.xq[i] @ r, rot.xq[i], atol=1e-4)
+    with pytest.raises(ValueError):
+        EpisodeSampler(feats, labels, scenes, feature_transform="shuffle")

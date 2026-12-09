@@ -3,8 +3,9 @@
 A *task* is a set of labelled support patches and target patches. Every method receives the same task, as token
 grids and label maps, and returns class maps (T, 128, 128) for the targets:
 - the decoder PFN uses the whole support patches;
-- the pixel methods (tabular PFN, kNN, logistic regression, majority class) use `n_context` pixels sampled from the
-  support patches (uniformly for P1, class-balanced for P2) with the same seed, so they see identical pixels;
+- the pixel methods (tabular, similarity and anchor PFNs, kNN, logistic regression, majority class) use `n_context` pixels
+  sampled from the support patches (uniformly for P1, class-balanced for P2) with the same seed, so they see identical
+  pixels;
 - the linear probe ignores the support (trained on all train pixels).
 
 Controls: `label_shuffle` permutes the label maps among the task's support patches (same class
@@ -146,22 +147,48 @@ class DecoderPFNMethod:
         return _upsample_argmax(torch.cat(out), slot_class)
 
 
+def query_pixels(pf: PixelFeatures, patch: int, stride: int = 1) -> torch.Tensor:
+    """Query embeddings of one target patch: every pixel (stride 1), or the centres of its stride x stride blocks,
+    row-major: ((PATCH_SIZE // stride) ** 2, D)."""
+    if stride == 1:
+        return pf.patch_pixels(patch)
+    idx = torch.arange(stride // 2, PATCH_SIZE, stride, device=pf.feats.device)
+    rr, cc = torch.meshgrid(idx, idx, indexing="ij")
+    return pf.gather(torch.full((rr.numel(),), patch, device=idx.device, dtype=torch.long), rr.reshape(-1), cc.reshape(-1))
+
+
+def upsample_grid(pred: torch.Tensor, stride: int = 1) -> torch.Tensor:
+    """(T, (PATCH_SIZE // stride) ** 2) block predictions -> (T, PATCH_SIZE, PATCH_SIZE), each block filled."""
+    g = PATCH_SIZE // stride
+    return pred.reshape(-1, g, g).repeat_interleave(stride, 1).repeat_interleave(stride, 2)
+
+
 class PixelMethod:
-    """Base for methods that use `n_context` labelled pixels sampled from the support."""
+    """Base for methods that use `n_context` labelled pixels sampled from the support. With `query_stride` s > 1 only
+    the centre pixel of every s x s block of a target is predicted and the block takes its class (for slow methods;
+    scored on all pixels as usual)."""
 
     def __init__(self, name: str, n_context: int = 4096, balanced: bool = False,
-                 transform: FeatureTransform | None = None):
+                 transform: FeatureTransform | None = None, query_stride: int = 1):
+        if PATCH_SIZE % query_stride:
+            raise ValueError(f"query_stride {query_stride} does not divide {PATCH_SIZE}")
         self.name, self.n_context, self.balanced = name, n_context, balanced
         self.transform = transform or FeatureTransform()
+        self.query_stride = query_stride
 
     def context(self, fs, ls, seed) -> tuple[torch.Tensor, torch.Tensor]:
+        xc, lab, _ = self.context_with_patches(fs, ls, seed)
+        return xc, lab
+
+    def context_with_patches(self, fs, ls, seed) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """(n, D) embeddings, (n,) classes and (n,) support patch index of the sampled context pixels."""
         gen = torch.Generator(device=fs.device)
         gen.manual_seed(int(seed))
         allowed = torch.ones(256, dtype=torch.bool, device=fs.device)
         allowed[IGNORE_INDEX] = False
         p, r, c, lab = sample_pixels(ls, torch.arange(len(ls), device=fs.device), allowed, self.n_context,
                                      self.balanced, gen)
-        return PixelFeatures(fs).gather(p, r, c), lab
+        return PixelFeatures(fs).gather(p, r, c), lab, p
 
     @torch.no_grad()
     def __call__(self, fs, ls, ft, seed):
@@ -169,8 +196,8 @@ class PixelMethod:
         xc, cc = self.context(fs, ls, seed)
         state = self.fit(xc, cc, seed)
         pf = PixelFeatures(ft)
-        return torch.stack([self.predict(state, pf.patch_pixels(i)) for i in range(len(ft))]).view(
-            len(ft), PATCH_SIZE, PATCH_SIZE)
+        return upsample_grid(torch.stack([self.predict(state, query_pixels(pf, i, self.query_stride))
+                                          for i in range(len(ft))]), self.query_stride)
 
     def fit(self, xc, cc, seed):
         raise NotImplementedError
@@ -196,6 +223,50 @@ class TabularPFNMethod(PixelMethod):
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=xq.device.type == "cuda"):
             logits = self.model.predict(ctx, xq[None], slot_mask[None])[0]
         return slot_class[logits.argmax(-1)]
+
+
+class SimilarityPFNMethod(PixelMethod):
+    """Similarity PFN (models/pfn_similarity.py). `knn_only`: its initial cosine-kNN vote alone, i.e. kNN (k = 10)
+    on support-mean-centred, L2-normalised embeddings: the matched baseline (identical preprocessing and pixels)."""
+
+    def __init__(self, model, name: str = "pfn_similarity", knn_only: bool = False, **kw):
+        super().__init__(name, **kw)
+        self.model, self.knn_only = model.eval(), knn_only
+
+    @torch.no_grad()
+    def __call__(self, fs, ls, ft, seed):
+        fs, ft = self.transform(fs), self.transform(ft)
+        xc, cc, pc = self.context_with_patches(fs, ls, seed)
+        classes = torch.unique(cc).cpu().numpy()
+        class_to_slot, slot_mask, slot_class = relabel(classes, np.random.default_rng(seed), xc.device)
+        st = self.model.encode_support(xc[None], class_to_slot[cc][None], pc[None])
+        pf = PixelFeatures(ft)
+        out = [slot_class[self.model.predict(st, query_pixels(pf, i, self.query_stride)[None], slot_mask[None],
+                                             self.knn_only)[0].argmax(-1)] for i in range(len(ft))]
+        return upsample_grid(torch.stack(out), self.query_stride)
+
+
+class AnchorPFNMethod(PixelMethod):
+    """Anchor PFN (models/pfn_anchor.py) on the sampled support pixels; anchors drawn with a seeded generator."""
+
+    def __init__(self, model, name: str = "pfn_anchor", **kw):
+        super().__init__(name, **kw)
+        self.model = model.eval()
+
+    @torch.no_grad()
+    def __call__(self, fs, ls, ft, seed):
+        fs, ft = self.transform(fs), self.transform(ft)
+        xc, cc = self.context(fs, ls, seed)
+        classes = torch.unique(cc).cpu().numpy()
+        class_to_slot, slot_mask, slot_class = relabel(classes, np.random.default_rng(seed), xc.device)
+        gen = torch.Generator(device=xc.device)
+        gen.manual_seed(int(seed) + 104729)
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=xc.device.type == "cuda"):
+            st = self.model.encode_support(xc[None], class_to_slot[cc][None], slot_mask[None], gen=gen)
+            pf = PixelFeatures(ft)
+            out = [slot_class[self.model.predict(st, query_pixels(pf, i, self.query_stride)[None])[0].argmax(-1)]
+                   for i in range(len(ft))]
+        return upsample_grid(torch.stack(out), self.query_stride)
 
 
 class KNNMethod(PixelMethod):
@@ -257,6 +328,50 @@ class MajorityMethod(PixelMethod):
 
     def predict(self, state, xq):
         return state.expand(len(xq))
+
+
+class TabPFNMethod(PixelMethod):
+    """Frozen, pretrained TabPFN (Prior Labs, `tabpfn` package; experiment 8), never trained on our data.
+
+    Per task, the classifier is fitted in context on the same `n_context` support pixels as the other pixel methods
+    (raw embeddings and class ids; TabPFN does its own preprocessing and ensembling), then predicts every target
+    pixel, `query_rows` rows per call. A support with a single class predicts that class. `tabpfn_kw` goes to
+    `TabPFNClassifier` (e.g. model_path, n_estimators, fit_mode); the task seed is its random_state. The last fitted
+    classifier is reused while the support pixels and seed stay the same (P2: one support for every target chunk).
+    """
+
+    def __init__(self, name: str = "tabpfn", query_rows: int = 131072, tabpfn_kw: dict | None = None, **kw):
+        super().__init__(name, **kw)
+        self.query_rows = query_rows
+        self.tabpfn_kw = dict(tabpfn_kw or {})
+        self._last = (None, None)   # (support key, fitted classifier)
+
+    @torch.no_grad()
+    def __call__(self, fs, ls, ft, seed):
+        from tabpfn import TabPFNClassifier  # optional dependency, imported only when used
+
+        fs, ft = self.transform(fs), self.transform(ft)
+        xc, cc = self.context(fs, ls, seed)
+        classes = torch.unique(cc)
+        n_px = (PATCH_SIZE // self.query_stride) ** 2
+        if len(classes) == 1:
+            return classes[0].expand(len(ft), PATCH_SIZE, PATCH_SIZE).clone()
+        key = (int(seed), tuple(xc.shape), float(xc.double().sum()), float((xc.double() ** 2).sum()),
+               tuple(cc.cpu().tolist()))
+        if self._last[0] == key:
+            clf = self._last[1]
+        else:
+            dev = "cuda" if ft.device.type == "cuda" else "cpu"
+            clf = TabPFNClassifier(**{"device": dev, "random_state": int(seed), **self.tabpfn_kw})
+            clf.fit(xc.float().cpu().numpy(), cc.cpu().numpy())
+            self._last = (key, clf)
+        pf = PixelFeatures(ft)
+        per_call = max(1, self.query_rows // n_px)
+        out = []
+        for i in range(0, len(ft), per_call):
+            xq = torch.cat([query_pixels(pf, j, self.query_stride) for j in range(i, min(i + per_call, len(ft)))])
+            out.append(torch.as_tensor(clf.predict(xq.float().cpu().numpy()), device=ft.device, dtype=torch.long))
+        return upsample_grid(torch.cat(out), self.query_stride)
 
 
 class LinearProbeMethod:

@@ -13,6 +13,10 @@ import torch.nn.functional as F
 from torch import nn
 
 ENCODER_NAME = "terramind_v1_base"
+# TerraMind v1 S2L2A encoders of other sizes (same input statistics, patch size and 14 x 14 grid), for the
+# multi-checkpoint similarity PFN: name -> embedding dim
+TERRAMIND_V1 = {"terramind_v1_tiny": 192, "terramind_v1_small": 384, "terramind_v1_base": 768,
+                "terramind_v1_large": 1024}
 ENCODER_SIZE = 224   # input side seen by the encoder
 GRID = 14            # tokens per side (patch size 16)
 EMBED_DIM = 768
@@ -43,10 +47,11 @@ class TerraMindInput(nn.Module):
         return x
 
 
-def build_encoder(pretrained: bool = True) -> nn.Module:
-    """TerraMind-base S2L2A encoder; forward returns 12 layers of (B, 196, 768) tokens (last one after the norm)."""
+def build_encoder(pretrained: bool = True, name: str = ENCODER_NAME) -> nn.Module:
+    """TerraMind S2L2A encoder (default base); forward returns one (B, 196, D) token tensor per layer, the last one
+    after the encoder norm."""
     from terratorch.registry import BACKBONE_REGISTRY
-    return BACKBONE_REGISTRY.build(ENCODER_NAME, pretrained=pretrained, modalities=["S2L2A"], merge_method="mean")
+    return BACKBONE_REGISTRY.build(name, pretrained=pretrained, modalities=["S2L2A"], merge_method="mean")
 
 
 def segmentation_model_args(num_classes: int, decoder_channels=(512, 256, 128, 64), head_dropout: float = 0.1,

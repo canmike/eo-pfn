@@ -77,7 +77,7 @@ def test_patch_sampler():
     labels = torch.randint(0, 9, (n, 128, 128), generator=gen, dtype=torch.uint8)
     labels[:, :4] = 255
     scenes = [(f"s{i}", i * per, (i + 1) * per) for i in range(n // per)]
-    s = PatchEpisodeSampler(feats, labels, scenes, shuffle_features=True, seed=0)
+    s = PatchEpisodeSampler(feats, labels, scenes, feature_transform="permutation", seed=0)
     b = s.sample(3, 2, 2)
     assert b.fs.shape == (3, 2, 14, 14, 8) and b.ft.shape == (3, 2, 14, 14, 8)
     assert b.ys.shape == (3, 2, 128, 128) and b.yt.shape == (3, 2, 128, 128)
@@ -88,3 +88,26 @@ def test_patch_sampler():
         # slots map back to the original classes
         for slot in used.nonzero().squeeze(1).tolist():
             assert 0 <= int(b.slot_class[i, slot]) < 9
+
+
+def test_patch_sampler_rotation():
+    """One random orthogonal rotation per episode, the same for support and targets; patches and labels unchanged."""
+    gen = torch.Generator().manual_seed(1)
+    n, per, dim = 24, 6, 8
+    feats = torch.randn(n, 14, 14, dim, generator=gen)
+    labels = torch.randint(0, 9, (n, 128, 128), generator=gen, dtype=torch.uint8)
+    scenes = [(f"s{i}", i * per, (i + 1) * per) for i in range(n // per)]
+    ref = PatchEpisodeSampler(feats, labels, scenes, feature_transform="none", seed=0).sample(3, 2, 2)
+    rot = PatchEpisodeSampler(feats, labels, scenes, feature_transform="rotation", seed=0).sample(3, 2, 2)
+    assert torch.equal(ref.ys, rot.ys) and torch.equal(ref.yt, rot.yt) and rot.fs.dtype == feats.dtype
+    mats = []
+    for i in range(3):
+        a, b = ref.fs[i].reshape(-1, dim), rot.fs[i].reshape(-1, dim)
+        r = torch.linalg.lstsq(a.double(), b.double()).solution.float()   # the episode's rotation, read back
+        assert torch.allclose(r @ r.T, torch.eye(dim), atol=1e-4)          # orthogonal
+        assert torch.allclose(ref.ft[i].reshape(-1, dim) @ r, rot.ft[i].reshape(-1, dim), atol=1e-4)  # same for targets
+        assert not torch.allclose(a, b, atol=1e-2)
+        mats.append(r)
+    assert not torch.allclose(mats[0], mats[1], atol=1e-2)                 # a new rotation per episode
+    half = PatchEpisodeSampler(feats.half(), labels, scenes, feature_transform="rotation", seed=0).sample(2, 1, 1)
+    assert half.fs.dtype == torch.float16
