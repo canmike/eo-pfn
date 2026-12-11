@@ -356,6 +356,10 @@ They are evaluated like 9a: base val and test, and the in-training tasks on ever
 
 ## Experiment 10: a different encoder (AlphaEarth)
 
+*Status (2026-12-11): done; results in [RESULTS.md](RESULTS.md#experiment-10-a-different-encoder-alphaearth). The
+frozen TabPFN-3.5 stays the best encoder-agnostic model in-scene, but logistic regression comes within 0.02 of it and
+is best with a global support. The trained encoder-agnostic PFNs (6, 7, 9a) fall to the level of kNN or below.*
+
 So far "unseen encoder" has meant another TerraMind size: same data, same pretraining. AlphaEarth Foundations (AEF;
 64-d annual embeddings at 10 m, from Google) differs in architecture, inputs (many sensors, a whole year) and
 objective. Every encoder-agnostic model is applied to it unchanged, without training on it.

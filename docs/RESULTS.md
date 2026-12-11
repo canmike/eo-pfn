@@ -1,7 +1,7 @@
 # Results: frozen TerraMind + PFN on the S2 land-cover data
 
-Runs of 2026-12-08 (experiments 1–4), 2026-12-09 (experiments 5–8) and 2026-12-09 to 11 (experiment 9a) on
-terrabyte (1 × A100 80 GB per job).
+Runs of 2026-12-08 (experiments 1–4), 2026-12-09 (experiments 5–8), 2026-12-09 to 11 (experiment 9a) and 2026-12-11
+(experiment 10) on terrabyte (1 × A100 80 GB per job).
 Written by a Claude agent (Claude Code). Design and protocols: [EXPERIMENTS.md](EXPERIMENTS.md).
 
 All numbers are pixel mIoU over the 9 Dynamic World classes at the native 128 × 128, with "cloud / no data" pixels
@@ -20,6 +20,7 @@ The **test** split (CalVal, 8 scenes; land cover very different from train) is r
 | **Exp 7** – anchor PFN: an axial transformer over pixels × 32 support anchors, also similarity-only? | **No better than exp 6.** Exactly invariant, and it reads its labels (label shuffle: 0.610 → 0.294). Best at k = 1 (0.401 val), level at k = 4 (0.568), behind at k = 16 (0.610 vs 0.620 centred kNN and 0.631 exp 6) and in P2 (0.373 vs 0.387 and 0.401). It does not gain from more support pixels. Trained with base held out (7b), it is 0.003–0.036 lower. |
 | **Exp 8** – the frozen, pretrained TabPFN-3.5 (Prior Labs) as an in-context classifier on TerraMind pixels? | **The best encoder-agnostic model once the support has ≥ 4 patches, without any training on our data.** Val (every method at query stride 4): 0.591 (k = 4), 0.664 (k = 16), 0.408 (P2), against 0.568 / 0.627 / 0.399 for the best trained encoder-agnostic model (exp 6). Behind at k = 1 (0.378 vs 0.399). Almost invariant to permutations and rotations (0.653–0.656 vs 0.654), and it reads its labels (label shuffle: 0.312). Still 0.10 (k = 4), 0.05 (k = 16) and 0.28 (P2) below our TerraMind-trained tabular PFN, and 50–300× slower than our PFNs. |
 | **Exp 9a** – our own TabPFN-style column-set PFN on PCA-canonicalised tokens, trained on TerraMind tiny/small/large: does it beat the frozen TabPFN-3.5 on the held-out base? | **No; it does not transfer to the held-out encoder.** It is exactly invariant and reads its labels. On its training encoders it beats the centred kNN and exp 6b at k ≤ 4 (tiny/small/large k = 4: 0.571–0.583, against 0.554–0.564 for the centred kNN), but not at k = 16 or in P2. On base it reaches only 0.535 (k = 4), 0.530 (k = 16) and 0.314 (P2): below the centred kNN (0.562 / 0.620 / 0.387) and 0.05–0.13 below TabPFN-3.5. Even on its training encoders it gains little beyond 8 support patches, the most it saw in training (a cap of 1,536 tokens). Undoing the train/eval differences in support size and PCA fit does not help on base. |
+| **Exp 10** – do the encoder-agnostic models hold on a really different encoder (AlphaEarth: 64-d, annual, multi-sensor), zero-shot? | **Only the frozen TabPFN-3.5 keeps its lead.** On the 17 val scenes with AlphaEarth, with identical tasks for both encoders, it is the best encoder-agnostic model on AlphaEarth at every k (0.343 / 0.532 / 0.604 at k = 1 / 4 / 16), 0.02–0.04 above the centred kNN. But logistic regression comes within 0.02 of it, and is best with a global support (0.334 vs 0.317). Our trained encoder-agnostic PFNs (exps 6, 7, 9a) fall to the level of kNN or below, and below logistic regression everywhere. In-scene, AlphaEarth scores higher than TerraMind-base for nearly every method (most at k ≤ 4); with a global support most score lower. The TerraMind-specific PFNs stay far ahead (0.660 at k = 16, 0.659 global, on the same tasks). |
 
 **Conclusion for the proxy:**
 - **The PFN approach works with a fixed encoder.** Exp 3 and the tabular PFN learn, use their context, and beat every
@@ -39,11 +40,15 @@ The **test** split (CalVal, 8 scenes; land cover very different from train) is r
     support.
   - On the held-out size (base) it falls 0.04–0.07 and ends below the centred kNN.
   - It gains little beyond 8 support patches, the most it saw in training.
+- **Outside the TerraMind family (AlphaEarth, exp 10), only TabPFN-3.5 keeps its lead.** It stays the best
+  encoder-agnostic model in-scene, 0.02–0.04 above the centred kNN. But logistic regression comes within 0.02 of it
+  and is best with a global support. Our trained models (exps 6, 7, 9a) fall to the level of kNN or below.
 - **The gap remains.** The best encoder-agnostic model is still 0.05–0.13 below the encoder-specific PFNs in P1
   (largest at k = 1) and about 0.3 below in P2.
-- **So:** with a frozen TabPFN, an encoder-agnostic in-context segmenter works today at about kNN + 0.03–0.05 (k ≥ 4).
-  Whether that holds on encoders outside the TerraMind family is untested. Closing the remaining gap without
-  retraining per encoder is the open problem; see [Next steps](#next-steps).
+- **So:** with a frozen TabPFN, an encoder-agnostic in-context segmenter works today at about kNN + 0.03–0.05 (k ≥ 4)
+  on TerraMind, and kNN + 0.02–0.04 on AlphaEarth. On AlphaEarth, though, a logistic regression on the same support
+  is almost as good. Closing the remaining gap without retraining per encoder is the open problem; see
+  [Next steps](#next-steps).
 
 ![PFN validation during training](figures/pfn_training.png)
 
@@ -163,6 +168,8 @@ on one node (hpdar04c06s05) and were run again on other nodes.
 | exp 9a evaluation | `runs/report_exp9a/`, `runs/report_exp9a_test/` | 1.5 h + 18 min | val and test on base, full resolution |
 | exp 9a on its training encoders | `runs/report_exp9a_{tiny,small,large}/` (P1 and `_p2` jobs, merged) | 15–20 + 12–19 min | val, P1 k = 1/4/8/16 and P2 |
 | exp 9a diagnostic | `runs/report_exp9a_diag/` (script, JSON, log) | 32 min | val on base: PCA on groups of 4 targets, support cap 1,536 |
+| exp 10 subset | `packed_aef/`, `features_aef/{alphaearth,terramind_v1_base}/` | 18 min (CPU) | patches of the scenes with AEF: train 27,149 (154 scenes), val 3,106 (17), test 378 (2); a check job on one test scene first (AEF vectors of unit length, labels and TerraMind rows equal to the originals) |
+| exp 10 evaluation | `runs/report_aef_ae_*` → `runs/report_aef_ae/`, `runs/report_aef_tm_*` → `runs/report_aef_tm/` | 29–45 min per AEF job, 40 min–1.4 h per TerraMind job; 9.2 GPU-h in total | val subset, query stride 4; 3 + 7 jobs (merged) |
 
 Paths are relative to `<data_root>` = `/dss/dsstbyfs02/pn49cu/pn49cu-dss-0008/di24jef/eo-pfn-data`.
 
@@ -684,13 +691,97 @@ base, and 6b and 7b reach 0.557 and 0.566 on tiny, small and large.
   TabPFN-3.5) by far: it is 0.05–0.19 *below* it at k ≥ 4, on val and test. The matched stride-4 comparison with
   exp 8 was not run, because the gap is far larger than the stride's effect (≤ 0.008).
 
+## Experiment 10: a different encoder (AlphaEarth)
+
+So far "unseen encoder" meant another TerraMind size. AlphaEarth Foundations (AEF, Google) differs in architecture,
+inputs (several sensors over a whole year) and objective. Every model that needs no training on the encoder was
+applied to it unchanged. Design: [EXPERIMENTS.md](EXPERIMENTS.md#experiment-10-a-different-encoder-alphaearth).
+
+**Setup:**
+- AEF exists for the 2024–2025 scenes only. So this experiment runs on a **subset of val: 17 of the 45 scenes,
+  3,106 patches**. The P2 support comes from the 154 train scenes with AEF.
+- Both encoders get **identical tasks** (support draws, targets, P2 support): AEF and TerraMind-base were cached for
+  the same patches.
+- AEF is 64-d with unit-length vectors, averaged over 2 × 2 pixels to a 64 × 64 grid (20 m). TerraMind-base is 768-d
+  on its 14 × 14 grid. The pixel methods upsample either one bilinearly to 128 × 128; 9a area-pools AEF to 14 × 14.
+- AEF summarises the calendar year of the scene. TerraMind and the labels come from one S2 date.
+- Every method runs at query stride 4, as in exp 8. P1: 85 tasks per k (17 scenes × 5 seeds, up to 16 targets
+  each). P2: 3 seeds over all 3,106 patches.
+- **Not comparable with the full-val tables:** this subset is harder. On it, TerraMind-base gives 0.563 for 6b and
+  0.594 for TabPFN-3.5 at k = 16, against 0.632 and 0.664 on all of val.
+
+**Results** (val subset, `runs/report_aef_ae/`, `runs/report_aef_tm/`; bold: best encoder-agnostic model per
+column):
+
+| model | exp | AEF k=1 | AEF k=4 | AEF k=16 | AEF P2 | TM-base k=1 | TM-base k=4 | TM-base k=16 | TM-base P2 |
+|---|---|---|---|---|---|---|---|---|---|
+| ***Trained on TerraMind-base features*** | | | | | | | | | |
+| decoder PFN | 3 | – | – | – | – | 0.456 | 0.623 | 0.660 | 0.659 |
+| tabular PFN | 2 | – | – | – | – | 0.436 | 0.601 | 0.633 | 0.636 |
+| ***Encoder-agnostic, trained (never on AEF)*** | | | | | | | | | |
+| similarity PFN, trained on base | 6a | 0.322 | 0.489 | 0.569 | 0.290 | 0.299 | 0.486 | 0.563 | 0.339 |
+| similarity PFN, base held out | 6b | 0.325 | 0.491 | 0.578 | 0.301 | 0.300 | 0.487 | 0.563 | 0.339 |
+| anchor PFN, trained on base | 7a | 0.327 | 0.491 | 0.555 | 0.257 | 0.306 | 0.481 | 0.533 | 0.308 |
+| anchor PFN, base held out | 7b | 0.325 | 0.498 | 0.562 | 0.248 | 0.301 | 0.476 | 0.524 | 0.281 |
+| column-set PFN, base held out | 9a | 0.291 | 0.479 | 0.545 | 0.286 | **0.317** | 0.451 | 0.449 | 0.277 |
+| frozen TabPFN-3.5 | 8 | **0.343** | **0.532** | **0.604** | 0.317 | 0.294 | **0.489** | **0.594** | **0.377** |
+| ***No training*** | | | | | | | | | |
+| centred kNN | 6 | 0.322 | 0.495 | 0.571 | 0.299 | 0.300 | 0.482 | 0.557 | 0.330 |
+| kNN (k = 10, cosine) | – | 0.325 | 0.501 | 0.574 | 0.299 | 0.290 | 0.466 | 0.555 | 0.306 |
+| logistic regression | – | 0.337 | 0.513 | 0.590 | **0.334** | 0.290 | 0.470 | 0.569 | 0.326 |
+| majority class | – | 0.236 | 0.284 | 0.277 | 0.020 | 0.236 | 0.284 | 0.277 | 0.020 |
+
+Standard deviations: 0.005–0.035 over the 5 P1 seeds, and up to 0.043 over the 3 P2 seeds. In P2 on AEF:
+TabPFN-3.5 0.317 ± 0.016, logistic regression 0.334 ± 0.026.
+
+**Controls on AEF** (P1 k = 16, 3 seeds, 8 targets per scene):
+- 6a, 6b, 7a, 7b and 9a give the same score to 3 decimals under the identity, all five permutations and both
+  rotations (0.563–0.584). TabPFN-3.5 gives 0.615–0.617 (identity 0.616).
+- Label shuffle drops every method to 0.19–0.26; the majority class reaches 0.277 at k = 16.
+- On TerraMind-base only the identity and the label shuffle were run. They agree with exps 6–9a.
+
+**What it shows:**
+- **TabPFN-3.5 stays the best encoder-agnostic model in-scene, on AEF even at k = 1.**
+  - On AEF it leads the centred kNN by 0.021 / 0.037 / 0.033 at k = 1 / 4 / 16. On TerraMind-base, same tasks:
+    −0.006 / +0.007 / +0.037.
+  - **But on AEF logistic regression comes close:** 0.006–0.019 behind it in P1, and 0.017 ahead in P2 (within the
+    seed spread). On TerraMind-base logistic regression is 0.025 behind it at k = 16 and 0.051 in P2.
+- **Our trained encoder-agnostic PFNs lose their small lead.**
+  - On TerraMind-base (this subset), exp 6 is 0.000–0.009 above the centred kNN in every column.
+  - On AEF, 6b is −0.004 to +0.007 from the centred kNN, below plain kNN at k = 4 (0.491 vs 0.501), and below
+    logistic regression in every column (by 0.012–0.033).
+  - The anchor PFNs lose most in P2 on AEF: 0.248–0.257, against 0.299 for the centred kNN.
+  - 6b, trained on three TerraMind sizes, is 0.002–0.011 above 6a on AEF. For 7b against 7a it is mixed.
+- **Relative to the baselines, 9a does better on AEF than on the held-out TerraMind-base.**
+  - At k = 16 it is 0.026 below the centred kNN on AEF, but 0.108 below on TerraMind-base with the same tasks. In P2
+    the gaps are 0.013 and 0.053.
+  - It is still the weakest trained model on AEF, and at k = 1 the weakest of all except the majority class.
+  - So what hurts it on base is not simply "an unseen encoder". AEF has exactly 64 dims, the size of 9a's PCA, so
+    the PCA drops nothing; whether that matters is untested.
+- **AEF against TerraMind-base:**
+  - In-scene, every encoder-agnostic method scores higher on AEF, except 9a at k = 1. The difference is largest for
+    TabPFN-3.5, logistic regression and kNN at k ≤ 4 (+0.035 to +0.049), and 0.01–0.02 for most methods at k = 16.
+  - With a global support from other scenes (P2), most methods score lower on AEF: TabPFN-3.5 −0.060, exp 6 −0.04 to
+    −0.05, the centred kNN −0.031. Only logistic regression and 9a are level (+0.008 and +0.009).
+  - Per class in P2, TabPFN-3.5 on AEF loses on flooded vegetation (0.021 vs 0.121), shrub and scrub (0.204 vs
+    0.308), built (0.733 vs 0.826), trees (0.530 vs 0.601) and crops (0.310 vs 0.370).
+  - A possible reason, untested: AEF summarises the whole year while each label map shows one date, so the same
+    annual embedding can carry different labels in scenes from different seasons. In-scene, the date is the same
+    for support and target.
+- **The encoder-specific PFNs stay far ahead.** On TerraMind-base the decoder PFN reaches 0.660 at k = 16 and 0.659
+  in P2: 0.056 and 0.325 above the best encoder-agnostic result on either encoder.
+- **Cost:** TabPFN-3.5 needs about 4 s per P1 task on 64-d AEF, against 33 s on 768-d TerraMind-base for the same
+  tasks (P2: 9 against 77 min per seed). Its cost follows the number of features, which supports reducing them
+  with a PCA first (next step 1).
+
 ## Next steps
 
 The earlier options have been tested:
 - similarity inputs: exps 6 and 7;
 - training on several encoders: 6b and 7b;
 - a feature-axis-equivariant model: exp 8, used off the shelf;
-- our own small model of that kind, trained on EO episodes: exp 9a.
+- our own small model of that kind, trained on EO episodes: exp 9a;
+- an encoder outside the TerraMind family: AlphaEarth, exp 10.
 
 What is left, roughly in order of effort:
 1. **Make the frozen TabPFN cheap** (no training; about a day).
@@ -698,20 +789,19 @@ What is left, roughly in order of effort:
      grid (14 × 14 or 28 × 28) and upsample the probabilities, instead of copying one class per 4 × 4 block.
    - Reduce the 768 dims per episode before TabPFN, e.g. PCA on the support to 64–128 dims.
    - Compare with the stride-4 numbers here. The goal is seconds per task at full resolution.
-2. **Test on a really different encoder** (no training).
-   - So far "unseen encoder" has meant another TerraMind size, with the same data and pretraining objective.
-   - Evaluate the frozen TabPFN, exp 6 and the kNN baselines zero-shot on AlphaEarth (64-d, already downloaded for
-     the 2024–2025 scenes), and on a GFM with a different pretraining.
-   - This decides whether the encoder-agnostic results here hold beyond the TerraMind family.
+   - On 64-d AlphaEarth it is already 8× faster than on 768-d TerraMind-base (exp 10).
+2. **A second encoder outside the TerraMind family** (no training).
+   - On AlphaEarth (exp 10), TabPFN-3.5 kept its lead over kNN, but logistic regression came within 0.02 of it.
+   - A GFM with another pretraining that, unlike AlphaEarth, sees the same single S2 date as the labels would show
+     which of the two holds, and whether the weak P2 on AlphaEarth comes from its annual summary.
 3. **Make the column-set PFN (exp 9a) transfer, before adding the spatial stage (9b).**
    - 9a works on the encoders it was trained on, but loses 0.04–0.07 on the held-out one. A spatial stage would not
-     fix that.
+     fix that. On AlphaEarth it is much closer to the baselines than on base (exp 10).
+   - Running since 2026-12-11 ([EXPERIMENTS.md](EXPERIMENTS.md#9a-ablations-2026-12-11)): 9a without the eigenvalue
+     spectrum in the column descriptors, 9a with all 3,136 support tokens of k = 16 in training (now 1,536, about
+     8 patches), and 9a trained on base alone as the in-distribution reference (as 6a and 7a are).
    - Train on more feature spaces, as planned for exp 9 but left out of 9a: intermediate layers of the TerraMind
      sizes, and random orthogonal maps and small random MLPs of the features.
-   - Ablate the column descriptors (eigenvalue share and rank), which carry the encoder's spectrum.
-   - Train a 9a on base alone, as the in-distribution reference for base (as 6a and 7a are).
-   - Train with a larger support cap (now 1,536 tokens, about 8 patches), to see whether it then gains from
-     k = 16.
    - Fine-tuning TabPFN-3.5 itself on our episodes remains the other route. Its licence is non-commercial and
      restricts using its outputs to train other models; check whether it permits fine-tuning for this use.
 4. **Add spatial context without reading the features.**
@@ -737,6 +827,8 @@ label shuffle must drop it to about the majority level.
 - **The label-shuffle control was redesigned once before the final evaluation.** Its first version borrowed label
   maps from other scenes, which tests class mismatch rather than image–label correspondence. The version reported
   here permutes the label maps within the support.
+- **Exp 10 uses a subset of val** (the 17 scenes with AlphaEarth) at query stride 4. Its numbers compare the two
+  encoders on identical tasks, not with the full-val tables.
 - **Exp 8 ran at query stride 4.** Within exp 8 every method used the same stride and tasks. In the combined
   table, the TabPFN-3.5 row (stride 4) sits among full-resolution rows; the stride costs other methods 0.000–0.008.
 - **TabPFN-3.5 was not tuned:** package defaults (its own preprocessing and estimator ensemble) with
@@ -759,7 +851,7 @@ python scripts/07_collect_results.py      # tables of experiments 1–4
 python scripts/08_plot_results.py         # figures in docs/figures/
 ```
 
-Experiments 5–9a: see the commands at the end of [EXPERIMENTS.md](EXPERIMENTS.md#running). Their tables were written
+Experiments 5–10: see the commands at the end of [EXPERIMENTS.md](EXPERIMENTS.md#running). Their tables were written
 from the `results_*.json` files of their report folders.
 
 SLURM job IDs (hpda2, 2026-12-08):
@@ -782,3 +874,5 @@ SLURM job IDs (hpda2, 2026-12-08):
 | exp 9a smoke run / training / evaluation val, test (2026-12-09 to 10) | 15965165 / 15965173 / 15965227, 15965228 |
 | exp 9a diagnostic of the train/eval mismatch (2026-12-11) | 15970779 |
 | exp 9a on tiny / small / large, P1 / P2 (2026-12-11) | 15970790 / 15970791 / 15970792, 15970805 / 15970806 / 15970807 |
+| exp 10 subset: check / extraction (2026-12-11) | 15970836 / 15970843 |
+| exp 10 evaluation AEF P1, P2, controls / TerraMind-base P1 k=1, 4, 16, P2 s0, s1, s2, controls | 15970844–15970846 / 15970847–15970853 |
