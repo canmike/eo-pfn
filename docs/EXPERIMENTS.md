@@ -1,6 +1,6 @@
 # Experiments: frozen TerraMind + PFN on the S2 land-cover data
 
-Written by a Claude agent (Claude Code), 2026-12-08; experiments 5–8 added 2026-12-09.
+Written by a Claude agent (Claude Code), 2026-12-08; experiments 5–8 added 2026-12-09, 9a 2026-12-09, 10 2026-12-11.
 Results: [RESULTS.md](RESULTS.md).
 
 ## Question
@@ -26,7 +26,9 @@ task as a cheap proxy for meeting an unseen encoder.
 | 2 (ref.) | Pixel-level in-context reference, our own TabPFN-v1-style model trained on TerraMind-base | tabular PFN | `05_train_pfn.py --model tabular` |
 | 8 | Off-the-shelf, frozen TabPFN-3.5 (Prior Labs), never trained on our data | TabPFN-3.5 (below) | `06_eval_pfn.py --tabpfn` |
 | 9a | Encoder-agnostic PFN with the feature columns as a set, on the token grid; trained on TerraMind tiny/small/large, base held out | column-set PFN (below) | `12_train_pfn_colset.py` |
+| 9a ablations | 9a without the eigenvalue spectrum in the column descriptors (*rank*); with all 3,136 support tokens of k = 16 (*cap*); trained on TerraMind-base alone (*base*) | column-set PFN | `12_train_pfn_colset.py --config configs/pfn_colset_{rank,cap}.yaml` |
 | 9b, 9c | *Planned:* 9a + spatial context; + other encoder families | spatial column-set PFN (below) | not implemented yet |
+| 10 | A different encoder: AlphaEarth (64-d, 10 m) against TerraMind-base on the same patches, for every encoder-agnostic model, zero-shot | – (below) | `13_extract_aef.py`, `06_eval_pfn.py --packed-dir packed_aef` |
 
 ## Data
 
@@ -338,6 +340,47 @@ Reference window at k = 4: 0.591 (TabPFN-3.5) to 0.70 (TerraMind-specific PFNs).
 - TabPFN-3.5's licence restricts training on its outputs. So it is only a comparison here, never a teacher or an
   initialisation.
 
+### 9a ablations (2026-12-11)
+
+9a works on its training encoders but loses 0.04–0.07 on the held-out base, and gains little beyond 8 support
+patches ([RESULTS.md](RESULTS.md#experiment-9a-column-set-pfn)). Three runs, each with one change from 9a and
+otherwise the same data, steps and selection:
+
+| run | change | question |
+|---|---|---|
+| `pfn_colset_multi_rank` | column descriptors without the log variance share (`col_desc: rank`) | Does the eigenvalue spectrum tie it to its training encoders? |
+| `pfn_colset_multi_cap` | at most 3,136 support tokens instead of 1,536, i.e. all of k = 16; 2 micro-batches of 4 episodes per step (8 at once runs out of memory) | Does it gain from k = 16 once it has seen that much support? |
+| `pfn_colset` | trained and selected on TerraMind-base alone | How much does holding base out cost (in-distribution reference, as 6a and 7a)? |
+
+They are evaluated like 9a: base val and test, and the in-training tasks on every encoder.
+
+## Experiment 10: a different encoder (AlphaEarth)
+
+So far "unseen encoder" has meant another TerraMind size: same data, same pretraining. AlphaEarth Foundations (AEF;
+64-d annual embeddings at 10 m, from Google) differs in architecture, inputs (many sensors, a whole year) and
+objective. Every encoder-agnostic model is applied to it unchanged, without training on it.
+
+**Data** (`13_extract_aef.py`):
+- AEF exists for the 2024–2025 scenes only: 154 of 395 train scenes (27,149 patches), 17 of 45 val scenes (3,106) and
+  2 of 8 test scenes (378). The study uses val; test is too small.
+- `packed_aef/` is the packed subset of these patches with its own row numbers. `features_aef/` holds, for the same
+  rows, AEF and a copy of the TerraMind-base cache. So both encoders get **identical tasks** (P1 support draws, P2
+  support, targets).
+- AEF is dequantised and averaged over 2 × 2 pixels to a 64 × 64 grid per patch (20 m). The pixel methods upsample it
+  bilinearly to 128 × 128, as they do TerraMind's 14 × 14 grid. The native 128 × 128 grid would need 57 GB of train
+  features on the GPU during evaluation. The column-set PFN area-pools it further to its 14 × 14 grid.
+- Pixels where AEF has no data would be set to "ignore" in the labels; there are none in these scenes.
+
+**Methods:** everything that needs no training on the encoder:
+- the similarity PFNs 6a and 6b, the anchor PFNs 7a and 7b, the column-set PFN 9a;
+- the frozen TabPFN-3.5;
+- centred kNN, kNN, logistic regression, majority class.
+
+On TerraMind-base the encoder-specific tabular and decoder PFNs are added as references. Every method runs at query
+stride 4 (as in exp 8), so that TabPFN-3.5 fits in the budget.
+
+**Question:** does the ranking of the encoder-agnostic models, and their lead over the centred kNN, hold on AEF?
+
 ## Evaluation (`06_eval_pfn.py`)
 
 Every method gets the same task:
@@ -440,6 +483,26 @@ for e in tiny small large; do
   sbatch jobs/eval_pfn.sbatch --split val --out report_exp9a_${e}_p2 --sections P2 $C
 done
 python scripts/11_merge_results.py --out report_exp9a_$e --split val report_exp9a_$e report_exp9a_${e}_p2   # per e
+# 9a ablations (2026-12-11)
+E="--encoders terramind_v1_tiny terramind_v1_small terramind_v1_large"
+sbatch jobs/pfn_colset.sbatch --config configs/pfn_colset_rank.yaml --name pfn_colset_multi_rank $E
+sbatch --time=72:00:00 jobs/pfn_colset.sbatch --config configs/pfn_colset_cap.yaml --name pfn_colset_multi_cap $E
+sbatch jobs/pfn_colset.sbatch --name pfn_colset --encoders terramind_v1_base
+```
+
+```bash
+# exp 10 (2026-12-11): AlphaEarth vs TerraMind-base on the same patches (val, query stride 4)
+sbatch jobs/extract_aef.sbatch                       # packed_aef/, features_aef/{alphaearth,terramind_v1_base}/
+C='--split val --packed-dir <data_root>/packed_aef --linear-probe= --seg-runs --similarity-runs pfn_similarity
+   pfn_similarity_multi --anchor-runs pfn_anchor pfn_anchor_multi --colset-runs pfn_colset_multi --tabpfn
+   --tabpfn-kw {"fit_mode":"fit_with_cache"} --query-stride 4'
+A="$C --features-dir <data_root>/features_aef/alphaearth --decoder-runs --tabular-run="
+T="$C --features-dir <data_root>/features_aef/terramind_v1_base --decoder-runs pfn_decoder --tabular-run pfn_tabular"
+sbatch --time=16:00:00 jobs/eval_pfn.sbatch --out report_aef_ae_p1 --sections P1 $A     # p2: --sections P2; ctrl: controls
+sbatch --time=16:00:00 jobs/eval_pfn.sbatch --out report_aef_tm_p1k1 --sections P1 --ks 1 $T   # also k=4, 16; P2 per
+                                                     # seed (--p2-seeds 0 ...); controls --control-kinds identity label_shuffle
+python scripts/11_merge_results.py --out report_aef_ae --split val report_aef_ae_{p1,p2,ctrl}
+python scripts/11_merge_results.py --out report_aef_tm --split val report_aef_tm_{p1k1,p1k4,p1k16,p2s0,p2s1,p2s2,ctrl}
 ```
 
 **Smoke tests:**
