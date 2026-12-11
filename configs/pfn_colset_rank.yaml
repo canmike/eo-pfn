@@ -1,0 +1,38 @@
+# Column-set PFN, ablation 9a-rank: column descriptors without the eigenvalue spectrum (rank only).
+# Feature columns = PCA components of the episode (a set, no fixed meaning); rows = tokens of the 14 x 14 grid.
+model:            # eo_pfn.models.pfn_colset.ColSetPFNConfig
+  n_slots: 10
+  n_components: 64      # F': leading PCA components of support + targets
+  dim: 192
+  depth: 8
+  heads: 6
+  ffn_dim: 384
+  id_dim: 16            # random column ID per episode
+  clamp: 10.0           # whitened values are clipped to +-clamp
+  pca_dtype: float64
+  target_chunk: 16      # target patches per chunk at inference
+  grad_checkpoint: true
+  col_desc: rank        # descriptors: rank only, no log variance share (default share_rank)
+sampler:          # eo_pfn.data.episodes.PatchEpisodeSampler (episodes of the decoder PFN)
+  p_local: 0.7
+  p_class_subset: 0.3
+  min_pixels: 16
+loss:             # pixel cross-entropy + softmax dice, on logits bilinearly upsampled to 128 x 128
+  w_ce: 1.0
+  w_dice: 1.0
+train:
+  steps: 40000
+  batch_size: 8             # episodes per step
+  n_support: [1, 16]        # support patches per episode, drawn per step
+  n_targets: 4              # target patches per episode
+  max_support_tokens: 1536  # support tokens entering the transformer (k = 16: 3,136 tokens)
+  sign_flip_p: 0.1          # random sign flips of PCA columns
+  lr: 1.0e-4
+  weight_decay: 0.01
+  warmup_steps: 2000
+  grad_clip: 1.0
+  log_every: 50
+  eval_every: 2000
+  seed: 0
+eval:
+  val_max_targets: 4

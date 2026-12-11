@@ -107,3 +107,29 @@ def test_method_runs_seeded_and_with_query_stride():
     assert a.shape == (2, 128, 128) and torch.equal(a, b)
     res = run(ColSetPFNMethod(_model(target_chunk=4), query_stride=4), tasks, data, data)
     assert 0 <= res["mIoU_mean"] <= 1
+
+
+def test_column_descriptor_variants():
+    fs, ys, sm, ft, _ = _grids()
+    outs = {}
+    for desc in ("share_rank", "rank", "none"):
+        m = _model(col_desc=desc)
+        outs[desc] = m.predict(fs, ys, sm, ft, gen=_gen())
+        assert torch.isfinite(outs[desc]).all()
+    assert not torch.allclose(outs["share_rank"], outs["rank"])
+    try:
+        _model(col_desc="spectrum")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown col_desc accepted")
+
+
+def test_method_pools_other_grids_to_its_grid():
+    data = _split()
+    f14 = data.feats[:3]
+    f28 = f14.repeat_interleave(2, 1).repeat_interleave(2, 2)       # 28 x 28 grid whose 2 x 2 means are f14
+    m = ColSetPFNMethod(_model(target_chunk=4), grid=f14.shape[1])
+    a = m(f14[:1], data.labels[:1], f14[1:3], seed=2)
+    b = m(f28[:1], data.labels[:1], f28[1:3], seed=2)
+    assert torch.equal(a, b)

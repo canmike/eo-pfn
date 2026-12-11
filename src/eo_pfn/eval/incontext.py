@@ -165,14 +165,22 @@ class ColSetPFNMethod:
     for the decoder PFN; the random column IDs come from a generator seeded with the task seed. The PCA sees the
     support and all targets of the call (P1: one scene's targets; P2: a chunk of 64 consecutive patches). With
     `query_stride` s > 1, only the centre pixel of every s x s block is kept and fills its block (matched comparison
-    with slow pixel methods)."""
+    with slow pixel methods). Token grids other than `grid` x `grid` (e.g. AlphaEarth at 64 x 64) are area-pooled to
+    it first (adaptive average pooling), as the model was trained on 14 x 14 grids."""
 
     def __init__(self, model, name: str = "pfn_colset", transform: FeatureTransform | None = None,
-                 min_pixels: int = 16, query_stride: int = 1):
+                 min_pixels: int = 16, query_stride: int = 1, grid: int = 14):
         if PATCH_SIZE % query_stride:
             raise ValueError(f"query_stride {query_stride} does not divide {PATCH_SIZE}")
         self.model, self.name, self.transform = model.eval(), name, transform or FeatureTransform()
-        self.min_pixels, self.query_stride = min_pixels, query_stride
+        self.min_pixels, self.query_stride, self.grid = min_pixels, query_stride, grid
+
+    def _resample(self, f: torch.Tensor) -> torch.Tensor:
+        """(N, G, G, D) -> (N, grid, grid, D) by adaptive average pooling (unchanged if G == grid)."""
+        if f.shape[1] == self.grid:
+            return f
+        pooled = F.adaptive_avg_pool2d(f.permute(0, 3, 1, 2).float(), self.grid)
+        return pooled.permute(0, 2, 3, 1).to(f.dtype)
 
     @torch.no_grad()
     def __call__(self, fs, ls, ft, seed):
@@ -183,7 +191,7 @@ class ColSetPFNMethod:
             classes = support_classes(ls, rows, 1)
         class_to_slot, slot_mask, slot_class = relabel(classes, np.random.default_rng(seed), dev)
         ys = class_to_slot[ls.long()]
-        fs, ft = self.transform(fs), self.transform(ft)
+        fs, ft = self._resample(self.transform(fs)), self._resample(self.transform(ft))
         gen = torch.Generator(device=dev)
         gen.manual_seed(int(seed) + 15485863)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev.type == "cuda"):

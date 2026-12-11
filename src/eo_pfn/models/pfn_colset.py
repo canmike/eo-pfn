@@ -53,6 +53,8 @@ class ColSetPFNConfig:
     pca_dtype: str = "float64"    # "float64" or "float32"
     target_chunk: int = 16        # target patches per chunk in `predict`
     grad_checkpoint: bool = True  # activation checkpointing per layer while training
+    col_desc: str = "share_rank"  # column descriptors: "share_rank" (log variance share and rank), "rank" (no
+                                  # eigenvalue spectrum) or "none" (random column IDs only)
 
 
 @torch.no_grad()
@@ -140,6 +142,8 @@ class ColSetLayer(nn.Module):
 class ColSetPFN(nn.Module):
     def __init__(self, cfg: ColSetPFNConfig = ColSetPFNConfig()):
         super().__init__()
+        if cfg.col_desc not in ("share_rank", "rank", "none"):
+            raise ValueError(f"col_desc {cfg.col_desc!r}: expected share_rank, rank or none")
         self.cfg = cfg
         d, c = cfg.dim, cfg.n_slots
         self.value_embed = nn.Sequential(nn.Linear(1, d), nn.GELU(), nn.Linear(d, d))
@@ -159,7 +163,11 @@ class ColSetPFN(nn.Module):
         zs, zt, desc = canonicalise(tokens(fs), tokens(ft), cfg.n_components, getattr(torch, cfg.pca_dtype),
                                     flip_p, gen)
         ids = torch.randn(zs.shape[0], zs.shape[-1], cfg.id_dim, generator=gen, device=zs.device)
-        col = self.desc_embed(desc) + self.id_embed(ids)                          # (B, F', d)
+        col = self.id_embed(ids)                                                  # (B, F', d)
+        if cfg.col_desc == "rank":
+            col = col + self.desc_embed(torch.cat([torch.zeros_like(desc[..., :1]), desc[..., 1:]], -1))
+        elif cfg.col_desc == "share_rank":
+            col = col + self.desc_embed(desc)
         frac = slot_fractions(ys, cfg.n_slots, fs.shape[2])                       # (B, Ns, C + 1)
         return zs, zt, col, frac
 
