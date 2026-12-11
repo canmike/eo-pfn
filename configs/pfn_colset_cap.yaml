@@ -22,6 +22,7 @@ loss:             # pixel cross-entropy + softmax dice, on logits bilinearly ups
 train:
   steps: 40000
   batch_size: 8             # episodes per step
+  accum_steps: 2            # 2 micro-batches of 4 episodes (8 at once runs out of memory with 3,136 support tokens)
   n_support: [1, 16]        # support patches per episode, drawn per step
   n_targets: 4              # target patches per episode
   max_support_tokens: 3136  # = 16 patches x 196 tokens, i.e. no subsampling (9a: 1536)

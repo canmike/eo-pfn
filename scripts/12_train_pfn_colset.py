@@ -120,6 +120,10 @@ def main() -> None:
               + f" (best {best:.4f}) | {time.time() - t_val:.0f} s", flush=True)
 
     model.train()
+    accum = tr.get("accum_steps", 1)   # gradient accumulation (memory): same episodes per step, split in `accum`
+    if tr["batch_size"] % accum:
+        raise ValueError(f"batch_size {tr['batch_size']} is not divisible by accum_steps {accum}")
+    micro = tr["batch_size"] // accum
     t_log, n_log, loss_sum, parts_sum = time.time(), 0, 0.0, {}
     for step in range(steps):
         j = int(rng.integers(len(samplers)))
@@ -128,16 +132,24 @@ def main() -> None:
             b = samplers[j].sample(tr["batch_size"], k, tr["n_targets"])
             if bool((b.yt != QUERY_IGNORE).any()):
                 break
-        with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
-            logits = model(b.fs, b.ys, b.slot_mask, b.ft, gen=gen, max_support_tokens=tr["max_support_tokens"],
-                           flip_p=tr["sign_flip_p"])
-        loss, parts = colset_loss(logits, b.yt, PATCH_SIZE, **cfg.get("loss", {}))
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        loss, parts = 0.0, {}
+        for a in range(accum):   # micro-batches of batch_size / accum episodes, gradients summed
+            sl = slice(a * micro, (a + 1) * micro)
+            if not bool((b.yt[sl] != QUERY_IGNORE).any()):
+                continue             # no labelled target pixel in this micro-batch: it contributes nothing
+            with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
+                logits = model(b.fs[sl], b.ys[sl], b.slot_mask[sl], b.ft[sl], gen=gen,
+                               max_support_tokens=tr["max_support_tokens"], flip_p=tr["sign_flip_p"])
+            loss_a, parts_a = colset_loss(logits, b.yt[sl], PATCH_SIZE, **cfg.get("loss", {}))
+            (loss_a / accum).backward()
+            loss = loss + loss_a.detach() / accum
+            for k_, v in parts_a.items():
+                parts[k_] = parts.get(k_, 0.0) + v / accum
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), tr["grad_clip"])
         opt.step()
         sched.step()
-        loss_sum += loss.detach()
+        loss_sum += loss
         for k_, v in parts.items():
             parts_sum[k_] = parts_sum.get(k_, 0.0) + v
         n_log += 1
