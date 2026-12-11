@@ -19,6 +19,8 @@ Protocols (identical support for every method; docs/EXPERIMENTS.md):
   pixels). With `--features-dir <data_root>/features/<encoder>` they are evaluated on another encoder's features; pass
   `--decoder-runs --tabular-run '' --linear-probe '' --seg-runs` then, as those models only fit TerraMind-base.
 - Anchor PFNs (experiment 7, opt-in): `--anchor-runs pfn_anchor ...`, also with `knn_centered`.
+- Column-set PFNs (experiment 9, opt-in): `--colset-runs pfn_colset ...`, also with `knn_centered`. They use the whole
+  support patches (no context-size sweep) and honour `--query-stride`.
 - Frozen pretrained TabPFN (experiment 8, opt-in): `--tabpfn` adds `TabPFNMethod` (default checkpoint TabPFN-3.5,
   `<data_root>/models/tabpfn/tabpfn-v3.5-20260909.safetensors`; `--tabpfn-kw` passes JSON options to
   `TabPFNClassifier`). It is in every section, including the permutation/rotation controls.
@@ -39,7 +41,7 @@ import torch
 
 from eo_pfn.config import REPO_ROOT, load_data_config
 from eo_pfn.data.s2lc import CLASSES
-from eo_pfn.eval.incontext import (AnchorPFNMethod, DecoderPFNMethod, FeatureTransform, KNNMethod, LinearProbeMethod,
+from eo_pfn.eval.incontext import (AnchorPFNMethod, ColSetPFNMethod, DecoderPFNMethod, FeatureTransform, KNNMethod, LinearProbeMethod,
                                    LogRegMethod, MajorityMethod, SimilarityPFNMethod, TabPFNMethod, TabularPFNMethod,
                                    load_split, p1_tasks, p2_support, p2_tasks, run)
 from eo_pfn.models.pfn_similarity import SimilarityPFN, SimilarityPFNConfig
@@ -59,6 +61,7 @@ def main() -> None:
     ap.add_argument("--tabular-run", default="pfn_tabular")
     ap.add_argument("--similarity-runs", nargs="*", default=[], help="similarity PFN runs (adds knn_centered)")
     ap.add_argument("--anchor-runs", nargs="*", default=[], help="anchor PFN runs (adds knn_centered)")
+    ap.add_argument("--colset-runs", nargs="*", default=[], help="column-set PFN runs (adds knn_centered)")
     ap.add_argument("--tabpfn", action="store_true", help="add the frozen pretrained TabPFN (experiment 8)")
     ap.add_argument("--tabpfn-model", help="default <data_root>/models/tabpfn/tabpfn-v3.5-20260909.safetensors")
     ap.add_argument("--tabpfn-kw", default="{}", help="JSON options for TabPFNClassifier, e.g. '{\"n_estimators\": 4}'")
@@ -115,15 +118,16 @@ def main() -> None:
     tabular = None
     if args.tabular_run and (runs / args.tabular_run / args.checkpoint).exists():
         tabular = load_checkpoint(runs / args.tabular_run / args.checkpoint, dev)[0]
-    similarity, anchor = {}, {}
-    for runs_arg, store in ((args.similarity_runs, similarity), (args.anchor_runs, anchor)):
+    similarity, anchor, colset = {}, {}, {}
+    for runs_arg, store in ((args.similarity_runs, similarity), (args.anchor_runs, anchor),
+                            (args.colset_runs, colset)):
         for name in runs_arg:
             p = runs / name / args.checkpoint
             if p.exists():
                 store[name] = load_checkpoint(p, dev)[0]
             else:
                 print(f"skip {name}: no {p}")
-    knn_centered = SimilarityPFN(SimilarityPFNConfig()).to(dev) if similarity or anchor else None  # params unused
+    knn_centered = SimilarityPFN(SimilarityPFNConfig()).to(dev) if similarity or anchor or colset else None  # params unused
     tabpfn_kw = None
     if args.tabpfn:
         model_path = Path(args.tabpfn_model or cfg.data_root / "models" / "tabpfn" / "tabpfn-v3.5-20260909.safetensors")
@@ -136,6 +140,8 @@ def main() -> None:
     def methods(balanced: bool, n_context: int = nc, transform=None, pfn_only: bool = False):
         kw = dict(n_context=n_context, balanced=balanced, transform=transform, query_stride=args.query_stride)
         m = [DecoderPFNMethod(mdl, name, transform=transform) for name, mdl in decoders.items()]
+        m += [ColSetPFNMethod(mdl, name, transform=transform, query_stride=args.query_stride)
+              for name, mdl in colset.items()]
         if tabular is not None:
             m.append(TabularPFNMethod(tabular, args.tabular_run, **kw))
         m += [SimilarityPFNMethod(mdl, name, **kw) for name, mdl in similarity.items()]
@@ -177,7 +183,7 @@ def main() -> None:
         ctrl_tasks = p1_tasks(target, 16, seeds[:3], 8)
         # context-size sweep for the pixel methods
         for n in args.sweep_sizes if "sweep" in args.sections else []:
-            for m in [x for x in methods(balanced=False, n_context=n) if not isinstance(x, (DecoderPFNMethod,
+            for m in [x for x in methods(balanced=False, n_context=n) if not isinstance(x, (DecoderPFNMethod, ColSetPFNMethod,
                                                                                             LinearProbeMethod))]:
                 log("sweep", f"N_c={n}", m.name, run(m, ctrl_tasks, target, target))
         # controls

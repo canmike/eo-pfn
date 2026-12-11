@@ -37,6 +37,7 @@ from eo_pfn.eval.incontext import DecoderPFNMethod, TabularPFNMethod, load_split
 from eo_pfn.models.pfn import EOPFN, PFNConfig
 from eo_pfn.models.pfn_decoder import DecoderPFN, DecoderPFNConfig, decoder_loss
 from eo_pfn.models.pfn_anchor import AnchorPFN, AnchorPFNConfig
+from eo_pfn.models.pfn_colset import ColSetPFN, ColSetPFNConfig
 from eo_pfn.models.pfn_similarity import SimilarityPFN, SimilarityPFNConfig
 from eo_pfn.models.terramind import ENCODER_NAME
 
@@ -48,6 +49,8 @@ def build_model(kind: str, model_cfg: dict):
         return SimilarityPFN(SimilarityPFNConfig(**model_cfg))
     if kind == "anchor":       # trained by scripts/09_train_pfn_similarity.py --model anchor
         return AnchorPFN(AnchorPFNConfig(**model_cfg))
+    if kind == "colset":       # trained by scripts/12_train_pfn_colset.py
+        return ColSetPFN(ColSetPFNConfig(**model_cfg))
     return DecoderPFN(DecoderPFNConfig(**model_cfg))
 
 

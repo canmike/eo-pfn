@@ -1,6 +1,7 @@
 # Results: frozen TerraMind + PFN on the S2 land-cover data
 
-Runs of 2026-12-08 (experiments 1–4) and 2026-12-09 (experiments 5–8) on terrabyte (1 × A100 80 GB per job).
+Runs of 2026-12-08 (experiments 1–4), 2026-12-09 (experiments 5–8) and 2026-12-09 to 11 (experiment 9a) on
+terrabyte (1 × A100 80 GB per job).
 Written by a Claude agent (Claude Code). Design and protocols: [EXPERIMENTS.md](EXPERIMENTS.md).
 
 All numbers are pixel mIoU over the 9 Dynamic World classes at the native 128 × 128, with "cloud / no data" pixels
@@ -18,6 +19,7 @@ The **test** split (CalVal, 8 scenes; land cover very different from train) is r
 | **Exp 6** – a pixel PFN that sees only cosine similarities and labels (encoder-agnostic by construction)? | **Exactly invariant, but only a small gain.** Identity, permutations and rotations give the same mIoU to 3 decimals. It beats the matched cosine kNN by +0.01 in P1 (k = 4: 0.570 vs 0.562; k = 16: 0.631 vs 0.620) and +0.014 in P2, and ties logistic regression at k = 16. Trained with TerraMind-base **held out** (on tiny/small/large), it scores the same on base (0.572). It is still 0.13 below the encoder-specific PFNs. |
 | **Exp 7** – anchor PFN: an axial transformer over pixels × 32 support anchors, also similarity-only? | **No better than exp 6.** Exactly invariant, and it reads its labels (label shuffle: 0.610 → 0.294). Best at k = 1 (0.401 val), level at k = 4 (0.568), behind at k = 16 (0.610 vs 0.620 centred kNN and 0.631 exp 6) and in P2 (0.373 vs 0.387 and 0.401). It does not gain from more support pixels. Trained with base held out (7b), it is 0.003–0.036 lower. |
 | **Exp 8** – the frozen, pretrained TabPFN-3.5 (Prior Labs) as an in-context classifier on TerraMind pixels? | **The best encoder-agnostic model once the support has ≥ 4 patches, without any training on our data.** Val (every method at query stride 4): 0.591 (k = 4), 0.664 (k = 16), 0.408 (P2), against 0.568 / 0.627 / 0.399 for the best trained encoder-agnostic model (exp 6). Behind at k = 1 (0.378 vs 0.399). Almost invariant to permutations and rotations (0.653–0.656 vs 0.654), and it reads its labels (label shuffle: 0.312). Still 0.10 (k = 4), 0.05 (k = 16) and 0.28 (P2) below our TerraMind-trained tabular PFN, and 50–300× slower than our PFNs. |
+| **Exp 9a** – our own TabPFN-style column-set PFN on PCA-canonicalised tokens, trained on TerraMind tiny/small/large: does it beat the frozen TabPFN-3.5 on the held-out base? | **No; it does not transfer to the held-out encoder.** It is exactly invariant and reads its labels. On its training encoders it beats the centred kNN and exp 6b at k ≤ 4 (tiny/small/large k = 4: 0.571–0.583, against 0.554–0.564 for the centred kNN), but not at k = 16 or in P2. On base it reaches only 0.535 (k = 4), 0.530 (k = 16) and 0.314 (P2): below the centred kNN (0.562 / 0.620 / 0.387) and 0.05–0.13 below TabPFN-3.5. Even on its training encoders it gains little beyond 8 support patches, the most it saw in training (a cap of 1,536 tokens). Undoing the train/eval differences in support size and PCA fit does not help on base. |
 
 **Conclusion for the proxy:**
 - **The PFN approach works with a fixed encoder.** Exp 3 and the tabular PFN learn, use their context, and beat every
@@ -31,6 +33,12 @@ The **test** split (CalVal, 8 scenes; land cover very different from train) is r
   every encoder-agnostic model we trained once the support has 4 or more patches: +0.02 to +0.04 on val P1 and +0.04
   on test at k = 16. It is almost invariant to permutations and rotations. It ties exp 6 with a global support and
   is behind at k = 1.
+- **Our own model of that family does not transfer yet.** The column-set PFN (exp 9a) sees the canonicalised feature
+  values, not just similarities.
+  - On the TerraMind sizes it was trained on, it beats the centred kNN and exp 6 at k ≤ 4, but not with more
+    support.
+  - On the held-out size (base) it falls 0.04–0.07 and ends below the centred kNN.
+  - It gains little beyond 8 support patches, the most it saw in training.
 - **The gap remains.** The best encoder-agnostic model is still 0.05–0.13 below the encoder-specific PFNs in P1
   (largest at k = 1) and about 0.3 below in P2.
 - **So:** with a frozen TabPFN, an encoder-agnostic in-context segmenter works today at about kNN + 0.03–0.05 (k ≥ 4).
@@ -70,6 +78,7 @@ of Prior Labs is exp 8.
 | similarity PFN, base held out | 6b | 0.395 | 0.572 | 0.632 | 0.404 | 0.240 | 0.415 | 0.502 | 0.353 |
 | anchor PFN, trained on base | 7a | 0.401 † | 0.568 | 0.610 | 0.373 | 0.242 † | 0.415 | 0.465 | 0.306 |
 | anchor PFN, base held out | 7b | 0.390 | 0.565 | 0.605 | 0.337 | 0.231 | 0.396 | 0.462 | 0.283 |
+| column-set PFN, base held out | 9a | 0.396 | 0.535 | 0.530 | 0.314 | 0.238 | 0.369 | 0.354 | 0.253 |
 | frozen TabPFN-3.5 (pretrained on synthetic tables only) ‡ | 8 | 0.378 | 0.591 † | 0.664 † | 0.408 † | 0.222 | 0.422 † | 0.543 † | 0.345 |
 | ***In-context, no training*** | | | | | | | | | |
 | centred kNN (support mean removed) | 6 | 0.396 | 0.562 | 0.620 | 0.387 | 0.240 | 0.412 | 0.494 | 0.346 |
@@ -95,6 +104,7 @@ Robustness, size and training data (val, P1 k = 16, 3 seeds, 8 targets per scene
 | similarity PFN | 6b | 3,457 | tiny, small, large | 0.629 | 0.629 (exact) | 0.629 (exact) | 0.298 |
 | anchor PFN | 7a | 13.6 M | base | 0.610 | 0.610 (exact) | 0.610 (exact) | 0.294 |
 | anchor PFN | 7b | 13.6 M | tiny, small, large | 0.602 | 0.602 (exact) | 0.602 (exact) | 0.297 |
+| column-set PFN | 9a | 3.69 M | tiny, small, large | 0.534 | 0.534 (exact) | 0.534 (exact) | 0.295 |
 | frozen TabPFN-3.5 ‡ | 8 | 219 M | synthetic tables | 0.654 | 0.653 – 0.656 | 0.655 – 0.656 | 0.312 |
 | centred kNN | 6 | 0 | – | 0.619 | invariant | invariant | 0.290 |
 | kNN | – | 0 | – | 0.618 | invariant | invariant | 0.294 |
@@ -114,6 +124,8 @@ Robustness, size and training data (val, P1 k = 16, 3 seeds, 8 targets per scene
   - On a held-out encoder, exp 6 keeps its score and exp 7 loses 0.003–0.036.
   - But on val P1 they are at most 0.012 above the centred kNN, and only 0.001 above logistic regression at k = 16.
   - On test at k = 16, logistic regression beats both.
+  - The column-set PFN (exp 9a) is exactly invariant too, but on held-out base it is below the centred kNN at every
+    k ≥ 4 and in P2. It ties the centred kNN only at k = 1.
 - **Frozen TabPFN-3.5 (exp 8):**
   - It is the best encoder-agnostic model with 4 or 16 support patches, on val and test, even at query stride 4.
   - It is the only one clearly above logistic regression at k = 16 (val 0.664 vs 0.631, test 0.543 vs 0.506).
@@ -124,7 +136,8 @@ Robustness, size and training data (val, P1 k = 16, 3 seeds, 8 targets per scene
 
 ## Status of the runs
 
-Every job finished without errors.
+Every job finished without errors, except three of 2026-12-11 (15970787–89). Those failed at CUDA initialisation
+on one node (hpdar04c06s05) and were run again on other nodes.
 
 | Job | Run | Time | Notes |
 |---|---|---|---|
@@ -146,6 +159,10 @@ Every job finished without errors.
 | exp 7a / 7b | `runs/pfn_anchor`, `runs/pfn_anchor_multi` | 4.0 h / 5.2 h | 40k steps; best at step 40k / 34k |
 | exp 7 evaluation | `runs/report_exp7a/`, `runs/report_exp7b/` | 7.0 h + 1.3 h each | val and test on base |
 | exp 8 evaluation | `runs/report_exp8_*` → `runs/report_exp8/` | 1.7–4.6 h per job, 30 GPU-h in total | frozen TabPFN-3.5; 9 val jobs (merged) + 1 test job, query stride 4 |
+| exp 9a | `runs/pfn_colset_multi` | 15.0 h | trained on tiny/small/large (base held out); 40k steps, best at step 20k |
+| exp 9a evaluation | `runs/report_exp9a/`, `runs/report_exp9a_test/` | 1.5 h + 18 min | val and test on base, full resolution |
+| exp 9a on its training encoders | `runs/report_exp9a_{tiny,small,large}/` (P1 and `_p2` jobs, merged) | 15–20 + 12–19 min | val, P1 k = 1/4/8/16 and P2 |
+| exp 9a diagnostic | `runs/report_exp9a_diag/` (script, JSON, log) | 32 min | val on base: PCA on groups of 4 targets, support cap 1,536 |
 
 Paths are relative to `<data_root>` = `/dss/dsstbyfs02/pn49cu/pn49cu-dss-0008/di24jef/eo-pfn-data`.
 
@@ -560,12 +577,120 @@ Controls and context-size sweep (P1, k = 16, 3 seeds, 8 targets per scene):
   - A single estimator instead of the package's default ensemble is about 4× faster, but was about 0.01 lower on
     the benchmark tasks, so it was not used.
 
+## Experiment 9a: column-set PFN
+
+Experiment 9a is our own encoder-agnostic PFN in TabPFN's style, on the 14 × 14 token grid instead of pixels. The
+design, and what changed while implementing it, are in [EXPERIMENTS.md](EXPERIMENTS.md#9a-as-implemented).
+- **Canonicalisation:** a PCA of the task's support and target tokens to 64 whitened components, each with its sign
+  fixed by its skewness. This makes the input invariant to any orthogonal change of basis, and any feature
+  dimension works.
+- **Model** (3.69 M parameters):
+  - Each token is a row of 64 value cells and one label cell. The label cell holds the support token's class
+    fractions, or "unknown" for a target.
+  - Each of the 8 layers attends across the cells of a row and, within each column, from every row to the support
+    rows.
+- **Output:** an MLP on each target token's label cell gives one logit per class slot on the 14 × 14 grid. The
+  logits are upsampled bilinearly to 128 × 128. There is no spatial stage yet; that is 9b.
+- **Training:**
+  - TerraMind tiny, small and large, one encoder per step, with **base held out**, as in 6b and 7b.
+  - 40k steps (15 h). The checkpoint (step 20k) was selected on tiny, small and large only.
+
+**In-training validation** (P1 k = 4, seed 0, 4 targets per scene, averaged over tiny, small and large):
+- 0.564 at step 20k; flat at 0.55–0.56 over the last 20k steps.
+- Exp 7b reached 0.566 and exp 6b 0.557 on the same tasks and encoders.
+
+### On the held-out encoder (TerraMind-base)
+
+| method | val k=1 | val k=4 | val k=16 | val P2 | test k=1 | test k=4 | test k=16 | test P2 |
+|---|---|---|---|---|---|---|---|---|
+| column-set PFN 9a (base held out) | 0.396 | 0.535 | 0.530 | 0.314 ± 0.026 | 0.238 | 0.369 | 0.354 | 0.253 ± 0.026 |
+| similarity PFN 6b (base held out) | 0.395 | 0.572 | 0.632 | 0.404 ± 0.008 | 0.240 | 0.415 | 0.502 | 0.353 ± 0.036 |
+| anchor PFN 7b (base held out) | 0.390 | 0.565 | 0.605 | 0.337 ± 0.021 | 0.231 | 0.396 | 0.462 | 0.283 |
+| centred kNN | 0.396 | 0.562 | 0.620 | 0.387 ± 0.004 | 0.240 | 0.412 | 0.494 | 0.346 ± 0.037 |
+| *frozen TabPFN-3.5 (query stride 4) ‡* | *0.378* | *0.591* | *0.664* | *0.408 ± 0.018* | *0.222* | *0.422* | *0.543* | *0.345 ± 0.040* |
+
+P1 standard deviations of 9a over the 5 seeds: 0.015–0.021 on val, 0.015–0.025 on test.
+
+**Controls** (P1 k = 16, 3 seeds, 8 targets per scene):
+- Val 0.534, test 0.357. All five permutations and both rotations give the same score to 4 decimals.
+- Label shuffle drops it to 0.295 on val (majority class 0.340, centred kNN 0.290) and to 0.226 on test.
+
+**Per class** (val P2):
+- It is below the centred kNN on every class except water (0.787 vs 0.776) and snow and ice (0.345 vs 0.344).
+- It nearly loses grass (0.021 vs 0.118) and flooded vegetation (0.008 vs 0.081).
+- On test at k = 16 it nearly loses crops (0.051 vs 0.348) and snow and ice (0.002 vs 0.153).
+
+### On its training encoders (val)
+
+Run on 2026-12-11 to separate the architecture from the transfer to base. These encoders were seen in training,
+the val patches were not, as for 6a and 7a on base. The 6b numbers come from the exp 6 evaluations. The centred kNN
+was run again with 9a, and reproduces them.
+
+| encoder | method | k=1 | k=4 | k=8 | k=16 | P2 |
+|---|---|---|---|---|---|---|
+| tiny | 9a | **0.400** | **0.571** | **0.594** | 0.600 | 0.375 |
+| | 6b / centred kNN | 0.394 / 0.393 | 0.567 / 0.555 | – / **0.594** | **0.628** / 0.615 | **0.397** / 0.374 |
+| small | 9a | **0.415** | **0.583** | 0.596 | 0.602 | 0.417 |
+| | 6b / centred kNN | 0.397 / 0.397 | 0.575 / 0.564 | – / **0.601** | **0.635** / 0.623 | **0.419** / 0.404 |
+| large | 9a | **0.408** | **0.572** | **0.593** | 0.601 | 0.358 |
+| | 6b / centred kNN | 0.391 / 0.391 | 0.565 / 0.554 | – / 0.591 | **0.625** / 0.612 | **0.379** / 0.362 |
+| base (held out) | 9a | **0.396** | 0.535 | 0.535 | 0.530 | 0.314 |
+| | 6b / centred kNN | 0.395 / **0.396** | **0.572** / 0.562 | – / – | **0.632** / 0.620 | **0.404** / 0.387 |
+
+### Is it the evaluation setup? (val, base)
+
+Two things differ between training and the evaluation above:
+- **Support size:** in training at most 1,536 support tokens (about 8 patches) enter the transformer. In the
+  evaluation, k = 16 and P2 pass all 3,136.
+- **PCA:** in training it is fitted on the support and 4 target patches. In the evaluation it is fitted on the
+  support and all targets of the call: up to 16 in P1, 64 in P2.
+
+Undoing either changes little (job 15970779, `runs/report_exp9a_diag/`; 5 seeds, P2 3 seeds):
+
+| evaluation of 9a | k=1 | k=4 | k=8 | k=16 | P2 |
+|---|---|---|---|---|---|
+| as in the tables above | 0.396 | 0.535 | 0.535 | 0.530 | 0.314 |
+| targets in groups of 4 (PCA as in training) | 0.392 | 0.542 | 0.542 | 0.531 | 0.319 |
+| at most 1,536 support tokens | – | – | 0.535 | 0.527 | – |
+| both | – | – | 0.541 | 0.528 | 0.314 |
+
+On the in-training tasks on base (k = 4, seed 0, 4 targets per scene), 9a reaches 0.521. Its own training
+encoders reach 0.564 on the same tasks. Base is not harder for the other models: 6a and 7a reach 0.554 and 0.565 on
+base, and 6b and 7b reach 0.557 and 0.566 on tiny, small and large.
+
+**Findings:**
+- **It is invariant, and it reads its labels.**
+- **On its training encoders it works at k ≤ 4, and only there.**
+  - It beats the centred kNN by 0.007–0.018 at k = 1 and 0.016–0.019 at k = 4, and 6b by 0.004–0.008 at k = 4.
+    TabPFN-3.5 was not run on these encoders.
+  - It is level with the centred kNN at k = 8, and 0.011–0.021 behind at k = 16.
+  - With a global support (P2) it only matches the centred kNN (−0.004 to +0.013) and is 0.002–0.022 behind 6b.
+- **It gains little from more than about 8 support patches,** even on its training encoders.
+  - On tiny it goes 0.571 → 0.594 → 0.600 for k = 4, 8 and 16, while the centred kNN goes 0.555 → 0.594 → 0.615.
+  - Eight patches is where the training cap starts (1,536 tokens = 7.8 patches), so it never saw more support in
+    training. Restoring the cap in evaluation keeps it at about the k = 8 level (base, k = 16: 0.528).
+  - On base it does not even gain from k = 4 to 8 (0.535 both).
+- **It does not transfer to the held-out base.**
+  - Against its training encoders it loses 0.04–0.05 at k = 4 and 0.07 at k = 16. The centred kNN and 6b score
+    about the same on base as on the other encoders.
+  - On base it is therefore below the centred kNN at every k ≥ 4 and in P2: −0.03 at k = 4, −0.09 at k = 16 and
+    −0.07 in P2 on val, and −0.04 to −0.14 on test.
+  - Why is open. A likely reason, untested: unlike exps 6 and 7, it sees the values along each principal direction
+    and the encoder's eigenvalue spectrum (in the column descriptors). So it can fit the statistics of its three
+    training encoders, and three sizes of one encoder family may be too few to make that encoder-agnostic.
+- **It is fast:** 0.1–0.2 s per val P1 task at full resolution, and about 1 min per P2 seed for all 7,759 val
+  patches. For comparison, 6b needs about 7 min per P2 seed and TabPFN-3.5 3.3 h at query stride 4.
+- **Verdict:** on the held-out encoder 9a misses the success criterion of EXPERIMENTS.md (at least +0.03 over
+  TabPFN-3.5) by far: it is 0.05–0.19 *below* it at k ≥ 4, on val and test. The matched stride-4 comparison with
+  exp 8 was not run, because the gap is far larger than the stride's effect (≤ 0.008).
+
 ## Next steps
 
 The earlier options have been tested:
 - similarity inputs: exps 6 and 7;
 - training on several encoders: 6b and 7b;
-- a feature-axis-equivariant model: exp 8, used off the shelf.
+- a feature-axis-equivariant model: exp 8, used off the shelf;
+- our own small model of that kind, trained on EO episodes: exp 9a.
 
 What is left, roughly in order of effort:
 1. **Make the frozen TabPFN cheap** (no training; about a day).
@@ -578,13 +703,17 @@ What is left, roughly in order of effort:
    - Evaluate the frozen TabPFN, exp 6 and the kNN baselines zero-shot on AlphaEarth (64-d, already downloaded for
      the 2024–2025 scenes), and on a GFM with a different pretraining.
    - This decides whether the encoder-agnostic results here hold beyond the TerraMind family.
-3. **Adapt a feature-axis-equivariant PFN to EO episodes.**
-   - Exp 8 shows that this model family is almost invariant and the strongest encoder-agnostic model off the shelf.
-   - Fine-tune it on our pixel episodes from several encoders, with one encoder held out, as in 6b and 7b. This is
-     the most direct attempt at the remaining 0.05–0.28 gap without training per encoder.
-   - The TabPFN-3.5 licence is non-commercial and restricts using its outputs to train other models; check whether
-     it permits fine-tuning for this use. The alternative is to train our own small equivariant PFN (feature cells,
-     attention over features and over rows).
+3. **Make the column-set PFN (exp 9a) transfer, before adding the spatial stage (9b).**
+   - 9a works on the encoders it was trained on, but loses 0.04–0.07 on the held-out one. A spatial stage would not
+     fix that.
+   - Train on more feature spaces, as planned for exp 9 but left out of 9a: intermediate layers of the TerraMind
+     sizes, and random orthogonal maps and small random MLPs of the features.
+   - Ablate the column descriptors (eigenvalue share and rank), which carry the encoder's spectrum.
+   - Train a 9a on base alone, as the in-distribution reference for base (as 6a and 7a are).
+   - Train with a larger support cap (now 1,536 tokens, about 8 patches), to see whether it then gains from
+     k = 16.
+   - Fine-tuning TabPFN-3.5 itself on our episodes remains the other route. Its licence is non-commercial and
+     restricts using its outputs to train other models; check whether it permits fine-tuning for this use.
 4. **Add spatial context without reading the features.**
    - Every encoder-agnostic model classifies each pixel on its own.
    - The decoder PFN, which sees whole patches, beats the pixel-wise tabular PFN in P2 (0.713 vs 0.697) and at k = 1.
@@ -626,11 +755,12 @@ sbatch jobs/pfn.sbatch --model decoder --name pfn_decoder
 sbatch jobs/pfn.sbatch --model decoder --name pfn_decoder_shuffle --shuffle-features
 sbatch jobs/pfn.sbatch --model tabular --name pfn_tabular
 sbatch jobs/eval_pfn.sbatch --split val; sbatch jobs/eval_pfn.sbatch --split test
-python scripts/07_collect_results.py      # all tables
+python scripts/07_collect_results.py      # tables of experiments 1–4
 python scripts/08_plot_results.py         # figures in docs/figures/
 ```
 
-Experiments 5–8: see the commands at the end of [EXPERIMENTS.md](EXPERIMENTS.md#running).
+Experiments 5–9a: see the commands at the end of [EXPERIMENTS.md](EXPERIMENTS.md#running). Their tables were written
+from the `results_*.json` files of their report folders.
 
 SLURM job IDs (hpda2, 2026-12-08):
 
@@ -649,3 +779,6 @@ SLURM job IDs (hpda2, 2026-12-08):
 | exp 7a / 7b (restarted after the NaN fix) | 15960909 / 15960910 |
 | exp 7 evaluation 7a val, test / 7b val, test | 15960911, 15960912 / 15960913, 15960914 |
 | exp 8 evaluation val (P1 k=1/4/16, P2 s0/1/2, sweep, controls A/B) / test | 15964556–15964564 / 15964565 |
+| exp 9a smoke run / training / evaluation val, test (2026-12-09 to 10) | 15965165 / 15965173 / 15965227, 15965228 |
+| exp 9a diagnostic of the train/eval mismatch (2026-12-11) | 15970779 |
+| exp 9a on tiny / small / large, P1 / P2 (2026-12-11) | 15970790 / 15970791 / 15970792, 15970805 / 15970806 / 15970807 |

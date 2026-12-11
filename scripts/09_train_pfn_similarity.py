@@ -37,25 +37,10 @@ from torch.utils.tensorboard import SummaryWriter
 
 from eo_pfn.config import REPO_ROOT, load_data_config
 from eo_pfn.data.episodes import QUERY_IGNORE, EpisodeSampler
-from eo_pfn.data.features import feature_path, load_to_device
-from eo_pfn.data.s2lc import load_packed_index, packed_paths, scene_ranges
-from eo_pfn.eval.incontext import AnchorPFNMethod, SimilarityPFNMethod, SplitData, p1_tasks, run
+from eo_pfn.eval.incontext import AnchorPFNMethod, SimilarityPFNMethod, load_encoder_splits, p1_tasks, run
 from eo_pfn.models.pfn_anchor import AnchorPFN, AnchorPFNConfig
 from eo_pfn.models.pfn_similarity import SimilarityPFN, SimilarityPFNConfig
 from eo_pfn.models.terramind import ENCODER_NAME
-
-
-def load_splits(features_root: Path, packed: Path, split: str, encoders: list[str], dev) -> dict[str, SplitData]:
-    """One SplitData per encoder, sharing the labels and the scene index."""
-    idx = load_packed_index(packed, split)
-    labels = load_to_device(packed_paths(packed, split)["dw"], dev)
-    out = {}
-    for enc in encoders:
-        feats = load_to_device(feature_path(features_root / enc, split), dev)
-        if len(feats) != len(labels):
-            raise ValueError(f"{enc} {split}: {len(feats)} feature rows, {len(labels)} label rows")
-        out[enc] = SplitData(feats, labels, scene_ranges(idx))
-    return out
 
 
 def main() -> None:
@@ -87,8 +72,8 @@ def main() -> None:
     torch.backends.cuda.matmul.allow_tf32 = False   # cosine rankings in full float32
 
     t0 = time.time()
-    train = load_splits(features_root, packed, "train", args.encoders, dev)
-    val = load_splits(features_root, packed, "val", val_encoders, dev)
+    train = load_encoder_splits(features_root, packed, "train", args.encoders, dev)
+    val = load_encoder_splits(features_root, packed, "val", val_encoders, dev)
     for name, d in {**{f"train/{k}": v for k, v in train.items()}, **{f"val/{k}": v for k, v in val.items()}}.items():
         print(f"{name}: {tuple(d.feats.shape)}", flush=True)
     print(f"loaded in {time.time() - t0:.0f} s", flush=True)

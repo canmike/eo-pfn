@@ -2,7 +2,7 @@
 
 A *task* is a set of labelled support patches and target patches. Every method receives the same task, as token
 grids and label maps, and returns class maps (T, 128, 128) for the targets:
-- the decoder PFN uses the whole support patches;
+- the decoder PFN and the column-set PFN use the whole support patches;
 - the pixel methods (tabular, similarity and anchor PFNs, kNN, logistic regression, majority class) use `n_context` pixels
   sampled from the support patches (uniformly for P1, class-balanced for P2) with the same seed, so they see identical
   pixels;
@@ -45,6 +45,19 @@ def load_split(features_dir: str | Path, packed_dir: str | Path, split: str, dev
     if len(feats) != len(labels) or len(idx) != len(labels):
         raise ValueError(f"{split}: features ({len(feats)}), labels ({len(labels)}), index ({len(idx)}) differ")
     return SplitData(feats, labels, scene_ranges(idx))
+
+
+def load_encoder_splits(features_root: Path, packed: Path, split: str, encoders: list[str], dev) -> dict[str, SplitData]:
+    """One SplitData per encoder (feature dirs under `features_root`), sharing the labels and the scene index."""
+    idx = load_packed_index(packed, split)
+    labels = load_to_device(packed_paths(packed, split)["dw"], dev)
+    out = {}
+    for enc in encoders:
+        feats = load_to_device(feature_path(Path(features_root) / enc, split), dev)
+        if len(feats) != len(labels):
+            raise ValueError(f"{enc} {split}: {len(feats)} feature rows, {len(labels)} label rows")
+        out[enc] = SplitData(feats, labels, scene_ranges(idx))
+    return out
 
 
 @dataclass
@@ -145,6 +158,39 @@ class DecoderPFNMethod:
             cache = self.model.encode_support(fs[None], ys[None], slot_mask[None])
             out = [self.model.decode(cache, ft[None, i:i + self.chunk])[0] for i in range(0, len(ft), self.chunk)]
         return _upsample_argmax(torch.cat(out), slot_class)
+
+
+class ColSetPFNMethod:
+    """Column-set PFN (models/pfn_colset.py, experiment 9) on the whole support patches. Episode classes and slots as
+    for the decoder PFN; the random column IDs come from a generator seeded with the task seed. The PCA sees the
+    support and all targets of the call (P1: one scene's targets; P2: a chunk of 64 consecutive patches). With
+    `query_stride` s > 1, only the centre pixel of every s x s block is kept and fills its block (matched comparison
+    with slow pixel methods)."""
+
+    def __init__(self, model, name: str = "pfn_colset", transform: FeatureTransform | None = None,
+                 min_pixels: int = 16, query_stride: int = 1):
+        if PATCH_SIZE % query_stride:
+            raise ValueError(f"query_stride {query_stride} does not divide {PATCH_SIZE}")
+        self.model, self.name, self.transform = model.eval(), name, transform or FeatureTransform()
+        self.min_pixels, self.query_stride = min_pixels, query_stride
+
+    @torch.no_grad()
+    def __call__(self, fs, ls, ft, seed):
+        dev = fs.device
+        rows = torch.arange(len(ls), device=dev)
+        classes = support_classes(ls, rows, self.min_pixels)
+        if len(classes) == 0:
+            classes = support_classes(ls, rows, 1)
+        class_to_slot, slot_mask, slot_class = relabel(classes, np.random.default_rng(seed), dev)
+        ys = class_to_slot[ls.long()]
+        fs, ft = self.transform(fs), self.transform(ft)
+        gen = torch.Generator(device=dev)
+        gen.manual_seed(int(seed) + 15485863)
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev.type == "cuda"):
+            logits = self.model.predict(fs[None], ys[None], slot_mask[None], ft[None], gen=gen)[0]
+        pred = _upsample_argmax(logits, slot_class)
+        s = self.query_stride
+        return pred if s == 1 else upsample_grid(pred[:, s // 2::s, s // 2::s].reshape(len(pred), -1), s)
 
 
 def query_pixels(pf: PixelFeatures, patch: int, stride: int = 1) -> torch.Tensor:

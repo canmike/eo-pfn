@@ -25,6 +25,8 @@ task as a cheap proxy for meeting an unseen encoder.
 | 7b | Same, trained on TerraMind tiny/small/large, evaluated on held-out base | anchor PFN | `09_train_pfn_similarity.py --model anchor --encoders ...` |
 | 2 (ref.) | Pixel-level in-context reference, our own TabPFN-v1-style model trained on TerraMind-base | tabular PFN | `05_train_pfn.py --model tabular` |
 | 8 | Off-the-shelf, frozen TabPFN-3.5 (Prior Labs), never trained on our data | TabPFN-3.5 (below) | `06_eval_pfn.py --tabpfn` |
+| 9a | Encoder-agnostic PFN with the feature columns as a set, on the token grid; trained on TerraMind tiny/small/large, base held out | column-set PFN (below) | `12_train_pfn_colset.py` |
+| 9b, 9c | *Planned:* 9a + spatial context; + other encoder families | spatial column-set PFN (below) | not implemented yet |
 
 ## Data
 
@@ -175,6 +177,167 @@ TabPFN-3.5 is Prior Labs' tabular foundation model, the default checkpoint of th
 used for research and internal evaluation only; the licence also restricts using the outputs to train or distill
 other models. The weights are not part of this repository.
 
+## Experiment 9: spatial column-set PFN
+
+*Status (2026-12-11): 9a trained and evaluated; results in
+[RESULTS.md](RESULTS.md#experiment-9a-column-set-pfn). It works on its training encoders but does not transfer to the
+held-out base, so it misses the success criterion below. 9b and 9c are planned. What 9a actually does is under
+[9a as implemented](#9a-as-implemented).*
+
+**Why.** Experiments 4–8 show what an encoder-agnostic PFN is missing:
+- **A fixed metric caps it at kNN.** Exps 6 and 7 see only cosine similarities (exp 7: similarities to 32 support
+  anchors) and end within about 0.01 of the centred kNN. Cosine over all channels weighs every feature direction the
+  same, in every task.
+- **TabPFN-3.5 learns a metric per task.**
+  - It processes each feature column on its own and attends across features and across rows within a feature. So it
+    can tell from the support which directions separate the classes of this task.
+  - Its columns have no fixed meaning, which is also why it is almost invariant.
+  - It leads every trained encoder-agnostic model by 0.02–0.04 at k ≥ 4.
+- **A fixed input projection cannot be made basis-free by augmentation** (exps 4 and 5).
+- **Spatial context matters, and no encoder-agnostic model has it.**
+  - The decoder PFN, which sees whole patches, is the best model at k = 1 and in P2.
+  - TabPFN treats pixels as independent rows. That likely explains its weakness at k = 1, where all support pixels
+    come from one spatially correlated patch.
+- **P2 is partly a domain shift.** Removing the support mean alone raised kNN from 0.350 to 0.387 in P2, and no model
+  uses the target scene's own unlabelled statistics.
+- **Pixel rows are wasteful.**
+  - The pixel embeddings are bilinear upsamplings of a 14 × 14 token grid, so the 16,384 predictions per patch carry
+    the information of 196 tokens.
+  - This is what makes TabPFN cost 30 GPU-hours at 1/16 of the pixels.
+
+**Idea:** combine TabPFN's per-column core with the decoder PFN's spatial reasoning.
+- It works on the token grid, after an exact canonicalisation of the feature basis.
+- It is meta-trained on EO episodes from several encoders.
+- Unlike exp 7, whose columns were similarities to support anchors, its columns are the canonicalised feature values
+  themselves, so information per feature survives.
+
+**Architecture** (`models/pfn_colset.py`, about 15 M parameters):
+0. **Canonicalisation** (no parameters):
+   - Scale all features by the episode's total variance. A per-channel z-score is not rotation-equivariant.
+   - PCA on the support and target tokens gives F' = 64 components. Each component's sign is fixed so that its
+     skewness is positive.
+   - Each column gets a descriptor: its normalised eigenvalue and rank. Encoders with D < F' get masked padding
+     columns.
+   - The PCA is fitted on the support plus the target patches of one scene. So a patch's prediction never depends on
+     unrelated patches in the same batch; in P2, targets are grouped by scene.
+   - Encoders with another token grid are resampled to 14 × 14.
+   - **Result:** the input is invariant to any orthogonal change of basis (permutations included), up to PCA's sign
+     and degenerate-eigenvalue conventions, and it works for any D.
+1. **Column-set stage** (6 layers, width 128). Each token is a row of F' value cells plus one label cell.
+   - **Value cell:** an MLP of the value, plus a descriptor embedding, plus a random column ID.
+     - The value is normalised with the support's statistics of that column.
+     - The column ID is drawn per episode. It lets attention tell columns apart without giving them a fixed meaning.
+   - **Label cell:**
+     - Support tokens get an embedding of their class fractions over the episode's slots. A token covers about
+       9 × 9 pixels, so labels are soft.
+     - Target tokens get a learned "unknown" embedding.
+   - **Each layer:**
+     - attention across the cells of a row (feature interaction and selection);
+     - attention across rows within each column (support rows attend to support rows, target rows to support rows
+       only);
+     - an FFN.
+   - **Output per token:** the final label-cell state. It depends on the task, not on the encoder's basis.
+2. **Spatial stage** (4 layers, width 256) on the token states:
+   - self-attention within each target patch, with 2-D rotary position embeddings (spatial context);
+   - attention across the target patches of one scene (transductive: the target scene's unlabelled structure);
+   - cross-attention to the support tokens (states and labels);
+   - an FFN.
+3. **Head:**
+   - Class-slot prototypes: the mean support state per slot, refined by one attention layer.
+   - Logits: each prototype · each target token state, at 14 × 14.
+   - Upsampling: learned 2× steps to 56 × 56, then bilinear to 128 × 128.
+   - Optional (ablation): a small conv refiner on the logits and the 12 S2 bands.
+4. **Loss:**
+   - Pixel cross-entropy + dice over the episode's slots.
+   - Deep supervision on the spatial stage.
+   - Random slot relabelling and class subsets, as in the decoder PFN.
+
+**Invariance:**
+- After step 0, the model never sees the original basis, and no later step indexes a column by position.
+- The sign and degeneracy conventions of the PCA are trained over with random sign flips.
+- Differences between encoders beyond a rotation (nonlinear maps, different information) are left to training on
+  several encoders.
+
+**Cost** (estimates, to be measured in the smoke run):
+- A training episode, with up to 1,024 sampled support tokens and 4 target patches, has about 118k cells. TabPFN-3.5
+  fits on about 3.1 M cells per task (4,096 × 768).
+- At inference a patch is 196 token predictions instead of 16,384 pixels, so full resolution should cost seconds per
+  task.
+
+**Training data.** Whole-patch episodes come from the decoder PFN's sampler (`data/episodes.py`):
+- scene-local and global episodes, k ∈ [1, 16], 4 target patches, random class subsets and slots;
+- each step draws one feature space for all of its episodes.
+
+The feature spaces:
+- the cached TerraMind tiny, small, base and large;
+- intermediate layers of these (e.g. 4 and 8; to extract) as further feature spaces;
+- random orthogonal maps and small random MLPs applied to the features;
+- later (9c): 3–5 other encoder families, extracted on the same patches.
+  - Candidates in the terratorch registry, to check: Prithvi-EO-2.0, DOFA, SSL4EO models and a DINO-type RGB model.
+  - Also AlphaEarth (64-d), where its years overlap.
+
+**Runs:**
+- **9a, column-set stage only** (stages 0 and 1 and the head, no spatial stage).
+  - Trained on TerraMind tiny, small and large, with base held out, as in 6b and 7b.
+  - Answers whether a column-set model meta-trained on EO tasks beats the generic TabPFN-3.5.
+- **9b, full model** (with spatial and transductive attention), same data. Ablation: without the attention across
+  target patches.
+- **9c, more encoder families,** with one whole family held out. The TerraMind sizes share data and objective, so this
+  is the real unseen-encoder test.
+- **Ablations on the 9b setup:**
+  - F' ∈ {32, 64, 128};
+  - without the random column IDs;
+  - with the S2-band refiner.
+
+The cheap checks without training (TabPFN on PCA token features; separate alignment of support and target) are
+skipped. 9a's comparison with TabPFN-3.5 and the F' ablation answer the same questions.
+
+### 9a as implemented
+
+Code: `models/pfn_colset.py`, `scripts/12_train_pfn_colset.py`, `configs/pfn_colset.yaml`, evaluation
+`eval/incontext.py: ColSetPFNMethod` (`06_eval_pfn.py --colset-runs`), tests `tests/test_pfn_colset.py`.
+
+- **Model:** stages 0 and 1 and a head, 3.69 M parameters: F' = 64 components, width 192, 8 layers, 6 heads,
+  FFN 384, column IDs of 16 Gaussian numbers.
+- **Deviations from the design above** (decided while implementing):
+  - Values are whitened over support and targets together, not standardised with the support's statistics alone.
+    With one support patch, support-only statistics would blow up components that come mostly from the targets.
+  - The head is an MLP from the target's final label-cell state to one logit per slot (as in the tabular PFN), not
+    class prototypes. It is not slot-equivariant by construction; the random slot relabelling teaches that.
+  - No learned upsampling: the 14 × 14 logits are upsampled bilinearly. Learned upsampling with convolutions would
+    add spatial context, which belongs to 9b.
+  - The PCA sees the targets passed in one call: in P1 one scene's targets, in P2 a chunk of 64 consecutive
+    patches (one or two scenes).
+  - Training data: the cached last layers of TerraMind tiny, small and large only; intermediate layers and random
+    feature maps are left for later.
+- **Training:** each step draws one encoder; 8 whole-patch episodes from the decoder PFN's sampler, K ∈ [1, 16]
+  support patches and 4 target patches. At most 1,536 support tokens (labelled first) enter the transformer; the PCA
+  uses all of them. Each PCA column's sign is flipped with probability 0.1. Loss: pixel cross-entropy + softmax dice
+  on the upsampled logits. AdamW lr 1e-4, 2k warmup, cosine, bf16, activation checkpointing, 40k steps. Model
+  selection: val P1 k = 4 on tiny, small and large (never base).
+- **Cost** (A100, smoke run): PCA 9–80 ms per batch of 8 (D = 192–1,024, float64); 0.74 steps/s, 61 GB peak with
+  the three encoders' train features on the GPU (42 GB); one validation round takes 6 s.
+
+**Evaluation:**
+- The standard `06_eval_pfn.py` protocols on base val and test.
+- Full resolution, and also query stride 4 for the matched comparison with exp 8.
+- The usual controls: permutations, rotations, label shuffle, context size.
+
+**Success** on the held-out encoder (base in 9a and 9b, the held-out family in 9c):
+- at least +0.03 over the frozen TabPFN-3.5 at every k and in P2;
+- permutations and rotations within 0.005 of the identity;
+- label shuffle down to about the majority level.
+
+Reference window at k = 4: 0.591 (TabPFN-3.5) to 0.70 (TerraMind-specific PFNs).
+
+**Risks:**
+- Part of the P2 gap (0.41 vs 0.70) is prior knowledge of one encoder's feature space, which no encoder-agnostic model
+  can have. Only part of it can close.
+- PCA on a single support patch is noisy. Fitting it on the support and the targets helps.
+- Extracting other encoder families is the main engineering cost of 9c.
+- TabPFN-3.5's licence restricts training on its outputs. So it is only a comparison here, never a teacher or an
+  initialisation.
+
 ## Evaluation (`06_eval_pfn.py`)
 
 Every method gets the same task:
@@ -264,6 +427,19 @@ sbatch --time=16:00:00 jobs/eval_pfn.sbatch --split val --out report_exp8_val_ct
 sbatch --time=16:00:00 jobs/eval_pfn.sbatch --split test --out report_exp8_test $C
 python scripts/11_merge_results.py --out report_exp8 --split val report_exp8_val_{p1k1,p1k4,p1k16,p2s0,p2s1,p2s2,sweep,ctrlA,ctrlB}
 cp <data_root>/runs/report_exp8_test/results_test.* <data_root>/runs/report_exp8/       # test ran as one job
+# exp 9a (2026-12-09): column-set PFN, base held out
+sbatch jobs/pfn_colset.sbatch --name pfn_colset_multi \
+    --encoders terramind_v1_tiny terramind_v1_small terramind_v1_large
+sbatch jobs/eval_pfn.sbatch --split val --out report_exp9a --decoder-runs --tabular-run pfn_tabular --linear-probe= \
+    --seg-runs --similarity-runs pfn_similarity_multi --colset-runs pfn_colset_multi     # also --split test
+# exp 9a on its training encoders (2026-12-11); P1 and P2 as separate jobs, then merged
+for e in tiny small large; do
+  C="--features-dir <data_root>/features/terramind_v1_$e --decoder-runs --tabular-run= --linear-probe= --seg-runs
+     --colset-runs pfn_colset_multi"
+  sbatch jobs/eval_pfn.sbatch --split val --out report_exp9a_$e --sections P1 --ks 1 4 8 16 $C
+  sbatch jobs/eval_pfn.sbatch --split val --out report_exp9a_${e}_p2 --sections P2 $C
+done
+python scripts/11_merge_results.py --out report_exp9a_$e --split val report_exp9a_$e report_exp9a_${e}_p2   # per e
 ```
 
 **Smoke tests:**
