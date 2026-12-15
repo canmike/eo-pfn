@@ -59,3 +59,15 @@ def test_reuses_fit_for_the_same_support_only():
     assert m._last[1] is first
     m(data.feats[:2], data.labels[:2], data.feats[3:4], seed=2)     # other seed: refitted
     assert m._last[1] is not first
+
+
+def test_grid_queries_with_pca():
+    """Experiment 11: token-grid queries with upsampled probabilities, on a 4-dim PCA of the support."""
+    data = _data()
+    tasks = p1_tasks(data, k=1, seeds=[0], max_targets=2)
+    m = TabPFNMethod(n_context=256, query_rows=20000, pca_dims=4, query_grid=14,
+                     tabpfn_kw={"model_path": str(WEIGHTS), "n_estimators": 1, "device": "cpu"})
+    res = run(m, tasks, data, data)
+    assert res["mIoU_mean"] > 0.5
+    pred = m(data.feats[:2], data.labels[:2], data.feats[2:5], seed=0)
+    assert pred.shape == (3, 128, 128) and np.isin(pred.unique().numpy(), [0, 1, 2]).all()

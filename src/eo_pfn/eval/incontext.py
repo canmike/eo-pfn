@@ -384,21 +384,61 @@ class MajorityMethod(PixelMethod):
         return state.expand(len(xq))
 
 
+def support_pca(xc: torch.Tensor, dims: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """PCA of the context pixels xc (n, D): mean (D,) and basis (D, min(dims, D, n)), principal directions in order of
+    variance, each sign fixed so that the projected context has non-negative skewness. The projection
+    (x - mean) @ basis is therefore unchanged (up to rounding) by any orthogonal map of the features, permutations
+    included."""
+    x = xc.float()
+    mean = x.mean(0)
+    _, _, vh = torch.linalg.svd(x - mean, full_matrices=False)
+    basis = vh[:dims].T
+    skew = (((x - mean) @ basis) ** 3).mean(0)
+    return mean, basis * torch.where(skew < 0, -1.0, 1.0)
+
+
+def upsample_probs(prob: torch.Tensor) -> torch.Tensor:
+    """(T, g, g, C) class probabilities on a grid -> (T, PATCH_SIZE, PATCH_SIZE) class map: bilinear upsampling of
+    the probabilities (as the pixel embeddings are upsampled from the token grid), then argmax."""
+    up = F.interpolate(prob.permute(0, 3, 1, 2).float(), size=(PATCH_SIZE, PATCH_SIZE), mode="bilinear",
+                       align_corners=False)
+    return up.argmax(1)
+
+
 class TabPFNMethod(PixelMethod):
-    """Frozen, pretrained TabPFN (Prior Labs, `tabpfn` package; experiment 8), never trained on our data.
+    """Frozen, pretrained TabPFN (Prior Labs, `tabpfn` package; experiments 8 and 11), never trained on our data.
 
     Per task, the classifier is fitted in context on the same `n_context` support pixels as the other pixel methods
     (raw embeddings and class ids; TabPFN does its own preprocessing and ensembling), then predicts every target
     pixel, `query_rows` rows per call. A support with a single class predicts that class. `tabpfn_kw` goes to
     `TabPFNClassifier` (e.g. model_path, n_estimators, fit_mode); the task seed is its random_state. The last fitted
     classifier is reused while the support pixels and seed stay the same (P2: one support for every target chunk).
+
+    Cheaper variants (experiment 11):
+    - `pca_dims` d > 0: support and targets are projected onto the first d principal directions of the context
+      pixels (`support_pca`) before TabPFN. This also makes the method invariant to orthogonal maps of the features.
+    - `query_grid` g > 0: instead of pixels, the targets' token grid (area-pooled to g x g if it differs) is
+      classified; the class probabilities are upsampled bilinearly to 128 x 128 (`upsample_probs`). `query_stride`
+      is then unused.
     """
 
-    def __init__(self, name: str = "tabpfn", query_rows: int = 131072, tabpfn_kw: dict | None = None, **kw):
+    def __init__(self, name: str = "tabpfn", query_rows: int = 131072, tabpfn_kw: dict | None = None,
+                 pca_dims: int = 0, query_grid: int = 0, **kw):
         super().__init__(name, **kw)
-        self.query_rows = query_rows
+        self.query_rows, self.pca_dims, self.query_grid = query_rows, pca_dims, query_grid
         self.tabpfn_kw = dict(tabpfn_kw or {})
-        self._last = (None, None)   # (support key, fitted classifier)
+        self._last = (None, None)   # (support key, (fitted classifier, PCA or None))
+
+    def _queries(self, ft: torch.Tensor) -> torch.Tensor:
+        """(T * n, D) query embeddings of the targets: n = query_grid ** 2 tokens or (128 / query_stride) ** 2 pixels
+        per target, row-major."""
+        if self.query_grid:
+            g = self.query_grid
+            if ft.shape[1] != g:
+                ft = F.adaptive_avg_pool2d(ft.permute(0, 3, 1, 2).float(), g).permute(0, 2, 3, 1)
+            return ft.reshape(-1, ft.shape[-1])
+        pf = PixelFeatures(ft)
+        return torch.cat([query_pixels(pf, j, self.query_stride) for j in range(len(ft))])
 
     @torch.no_grad()
     def __call__(self, fs, ls, ft, seed):
@@ -407,24 +447,37 @@ class TabPFNMethod(PixelMethod):
         fs, ft = self.transform(fs), self.transform(ft)
         xc, cc = self.context(fs, ls, seed)
         classes = torch.unique(cc)
-        n_px = (PATCH_SIZE // self.query_stride) ** 2
         if len(classes) == 1:
             return classes[0].expand(len(ft), PATCH_SIZE, PATCH_SIZE).clone()
         key = (int(seed), tuple(xc.shape), float(xc.double().sum()), float((xc.double() ** 2).sum()),
                tuple(cc.cpu().tolist()))
         if self._last[0] == key:
-            clf = self._last[1]
+            clf, pca = self._last[1]
         else:
+            pca = support_pca(xc, self.pca_dims) if self.pca_dims else None
+            x = (xc.float() - pca[0]) @ pca[1] if pca is not None else xc.float()
             dev = "cuda" if ft.device.type == "cuda" else "cpu"
             clf = TabPFNClassifier(**{"device": dev, "random_state": int(seed), **self.tabpfn_kw})
-            clf.fit(xc.float().cpu().numpy(), cc.cpu().numpy())
-            self._last = (key, clf)
-        pf = PixelFeatures(ft)
-        per_call = max(1, self.query_rows // n_px)
+            clf.fit(x.cpu().numpy(), cc.cpu().numpy())
+            self._last = (key, (clf, pca))
+        n_q = self.query_grid ** 2 if self.query_grid else (PATCH_SIZE // self.query_stride) ** 2
+        per_call = max(1, self.query_rows // n_q)
         out = []
         for i in range(0, len(ft), per_call):
-            xq = torch.cat([query_pixels(pf, j, self.query_stride) for j in range(i, min(i + per_call, len(ft)))])
-            out.append(torch.as_tensor(clf.predict(xq.float().cpu().numpy()), device=ft.device, dtype=torch.long))
+            xq = self._queries(ft[i:i + per_call]).float()
+            if pca is not None:
+                xq = (xq - pca[0]) @ pca[1]
+            xq = xq.cpu().numpy()
+            if self.query_grid:
+                p = torch.as_tensor(clf.predict_proba(xq), device=ft.device, dtype=torch.float32)
+                full = torch.zeros(len(p), NUM_CLASSES, device=ft.device)
+                full[:, torch.as_tensor(clf.classes_, device=ft.device, dtype=torch.long)] = p
+                g = self.query_grid
+                out.append(upsample_probs(full.reshape(-1, g, g, NUM_CLASSES)))
+            else:
+                out.append(torch.as_tensor(clf.predict(xq), device=ft.device, dtype=torch.long))
+        if self.query_grid:
+            return torch.cat(out)
         return upsample_grid(torch.cat(out), self.query_stride)
 
 

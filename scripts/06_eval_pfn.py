@@ -23,7 +23,9 @@ Protocols (identical support for every method; docs/EXPERIMENTS.md):
   support patches (no context-size sweep) and honour `--query-stride`.
 - Frozen pretrained TabPFN (experiment 8, opt-in): `--tabpfn` adds `TabPFNMethod` (default checkpoint TabPFN-3.5,
   `<data_root>/models/tabpfn/tabpfn-v3.5-20260909.safetensors`; `--tabpfn-kw` passes JSON options to
-  `TabPFNClassifier`). It is in every section, including the permutation/rotation controls.
+  `TabPFNClassifier`). It is in every section, including the permutation/rotation controls. Cheaper variants
+  (experiment 11): `--tabpfn-pca N` (support PCA to N dims first), `--tabpfn-grid G` (classify the G x G token grid,
+  upsample the probabilities; ignores `--query-stride` for TabPFN only).
 Output: <data_root>/runs/<out>/results_<split>.json and results_<split>.md.
 
 Written by a Claude agent (Claude Code), 2026-12-08.
@@ -66,6 +68,10 @@ def main() -> None:
     ap.add_argument("--tabpfn-model", help="default <data_root>/models/tabpfn/tabpfn-v3.5-20260909.safetensors")
     ap.add_argument("--tabpfn-kw", default="{}", help="JSON options for TabPFNClassifier, e.g. '{\"n_estimators\": 4}'")
     ap.add_argument("--tabpfn-name", default="tabpfn_3.5")
+    ap.add_argument("--tabpfn-pca", type=int, default=0,
+                    help="project onto the first N principal directions of the support pixels first (experiment 11)")
+    ap.add_argument("--tabpfn-grid", type=int, default=0,
+                    help="classify the target token grid (G x G) and upsample the probabilities (experiment 11)")
     ap.add_argument("--query-stride", type=int, default=1,
                     help="pixel methods predict the centre of every s x s block of a target (s > 1: for slow methods)")
     # parts of the evaluation, to split a slow method over parallel jobs (merge with scripts/11_merge_results.py)
@@ -147,7 +153,8 @@ def main() -> None:
         m += [SimilarityPFNMethod(mdl, name, **kw) for name, mdl in similarity.items()]
         m += [AnchorPFNMethod(mdl, name, **kw) for name, mdl in anchor.items()]
         if tabpfn_kw is not None:
-            m.append(TabPFNMethod(args.tabpfn_name, tabpfn_kw=tabpfn_kw, **kw))
+            m.append(TabPFNMethod(args.tabpfn_name, tabpfn_kw=tabpfn_kw, pca_dims=args.tabpfn_pca,
+                                  query_grid=args.tabpfn_grid, **kw))
         if not pfn_only:
             m += [KNNMethod(**kw), LogRegMethod(**kw), MajorityMethod(**kw)]
             if knn_centered is not None:
@@ -157,7 +164,8 @@ def main() -> None:
         return m
 
     results: dict = {"split": args.split, "features": str(features), "seeds": seeds, "max_targets": max_t, "n_context": nc,
-                     "checkpoint": args.checkpoint, "tabpfn": tabpfn_kw, "query_stride": args.query_stride,
+                     "checkpoint": args.checkpoint, "tabpfn": tabpfn_kw, "tabpfn_pca": args.tabpfn_pca,
+                     "tabpfn_grid": args.tabpfn_grid, "query_stride": args.query_stride,
                      "P1": {}, "P2": {}, "sweep": {}, "controls": {}}
 
     def log(section, key, name, res):

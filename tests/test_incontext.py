@@ -3,7 +3,7 @@ import numpy as np
 import torch
 
 from eo_pfn.eval.incontext import (FeatureTransform, KNNMethod, LogRegMethod, MajorityMethod, SplitData, p1_tasks,
-                                   p2_support, p2_tasks, run, shuffled_labels)
+                                   p2_support, p2_tasks, run, shuffled_labels, support_pca, upsample_probs)
 
 
 def _data(n_scenes=3, per=10, d=8, seed=0):
@@ -65,3 +65,30 @@ def test_label_shuffle_and_methods():
     knn = run(KNNMethod(n_context=2048), tasks, data, data)["mIoU_mean"]
     knn_shuffled = run(KNNMethod(n_context=2048), tasks, data, data, label_shuffle=True)["mIoU_mean"]
     assert knn > knn_shuffled  # the features predict the labels; mismatched labels destroy that
+
+
+def test_support_pca_is_invariant_to_rotations_and_permutations():
+    g = torch.Generator().manual_seed(0)
+    x = torch.randn(500, 12, generator=g) * torch.linspace(3, 0.5, 12) + torch.randn(500, 12, generator=g).pow(2)
+    q = torch.randn(40, 12, generator=g)
+    mean, basis = support_pca(x, 5)
+    assert basis.shape == (12, 5)
+    ref = (q - mean) @ basis
+    assert torch.allclose(basis.T @ basis, torch.eye(5), atol=1e-5)
+    for kind, seed in (("rotation", 0), ("permutation", 1)):
+        tf = FeatureTransform(kind, 12, seed=seed)
+        xt, qt = tf(x), tf(q)
+        m2, b2 = support_pca(xt, 5)
+        assert torch.allclose((qt - m2) @ b2, ref, atol=1e-4), kind
+    assert support_pca(x, 50)[1].shape == (12, 12)     # more dims than features: all of them
+
+
+def test_upsample_probs_constant_and_split():
+    prob = torch.zeros(2, 14, 14, 9)
+    prob[0, ..., 3] = 1
+    prob[1, :, :7, 1] = 1
+    prob[1, :, 7:, 5] = 1
+    out = upsample_probs(prob)
+    assert out.shape == (2, 128, 128)
+    assert (out[0] == 3).all()
+    assert (out[1, :, :60] == 1).all() and (out[1, :, 68:] == 5).all()

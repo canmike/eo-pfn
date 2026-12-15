@@ -1,6 +1,7 @@
 # Experiments: frozen TerraMind + PFN on the S2 land-cover data
 
-Written by a Claude agent (Claude Code), 2026-12-08; experiments 5–8 added 2026-12-09, 9a 2026-12-09, 10 2026-12-11.
+Written by a Claude agent (Claude Code), 2026-12-08; experiments 5–8 added 2026-12-09, 9a 2026-12-09, 10 and 11
+2026-12-11.
 Results: [RESULTS.md](RESULTS.md).
 
 ## Question
@@ -29,6 +30,7 @@ task as a cheap proxy for meeting an unseen encoder.
 | 9a ablations | 9a without the eigenvalue spectrum in the column descriptors (*rank*); with all 3,136 support tokens of k = 16 (*cap*); trained on TerraMind-base alone (*base*) | column-set PFN | `12_train_pfn_colset.py --config configs/pfn_colset_{rank,cap}.yaml` |
 | 9b, 9c | *Planned:* 9a + spatial context; + other encoder families | spatial column-set PFN (below) | not implemented yet |
 | 10 | A different encoder: AlphaEarth (64-d, 10 m) against TerraMind-base on the same patches, for every encoder-agnostic model, zero-shot | – (below) | `13_extract_aef.py`, `06_eval_pfn.py --packed-dir packed_aef` |
+| 11 | A cheaper frozen TabPFN-3.5: classify the token grid and upsample the probabilities; project onto a PCA of the support first | TabPFN-3.5 | `06_eval_pfn.py --tabpfn --tabpfn-grid 14 --tabpfn-pca N` |
 
 ## Data
 
@@ -384,6 +386,35 @@ On TerraMind-base the encoder-specific tabular and decoder PFNs are added as ref
 stride 4 (as in exp 8), so that TabPFN-3.5 fits in the budget.
 
 **Question:** does the ranking of the encoder-agnostic models, and their lead over the centred kNN, hold on AEF?
+
+## Experiment 11: a cheaper frozen TabPFN-3.5
+
+The frozen TabPFN-3.5 (exp 8) is the best encoder-agnostic model with 4 or more support patches, but it is slow:
+about 32 s per val P1 task at query stride 4, 30 GPU-hours for the exp-8 evaluation, and about 20 GPU-days at full
+resolution. Two changes, neither of which trains anything:
+- **Token-grid queries** (`--tabpfn-grid 14`). TerraMind's pixel embeddings are bilinear upsamplings of its 14 × 14
+  token grid. So TabPFN classifies the 196 tokens of each target, and the class probabilities are upsampled
+  bilinearly to 128 × 128 before the argmax. That is 5 × fewer queries than stride 4 (1,024 per target) and 84 ×
+  fewer than full resolution. The support stays the same 4,096 pixels.
+- **Support PCA** (`--tabpfn-pca N`). Support and targets are projected onto the first N principal directions of the
+  task's 4,096 support pixels, each sign fixed by the skewness of the support, before TabPFN. Its cost grows with the
+  number of features (exp 10: 8 × faster on 64-d AlphaEarth than on 768-d TerraMind-base). The projection also makes
+  the method invariant to any orthogonal map of the features, up to rounding.
+
+**Variants** (val, TerraMind-base, the tasks of exp 8; P1 k = 1/4/16 with 5 seeds, P2 with 3 seeds):
+
+| name | queries | features |
+|---|---|---|
+| `tabpfn_3.5` (exp 8, reference) | pixels at stride 4 | 768 |
+| `tabpfn_3.5_s4_pca64` | pixels at stride 4 | PCA 64 |
+| `tabpfn_3.5_g14` | 14 × 14 tokens | 768 |
+| `tabpfn_3.5_g14_pca{32,64,128}` | 14 × 14 tokens | PCA 32 / 64 / 128 |
+
+The other methods run at full resolution in the same jobs. The controls (permutations, rotations, label shuffle) and
+the test split are run for the variant chosen on val.
+
+**Question:** how much of exp 8's accuracy is kept at what cost? Target: seconds per P1 task, at most 0.01 below
+exp 8.
 
 ## Evaluation (`06_eval_pfn.py`)
 
