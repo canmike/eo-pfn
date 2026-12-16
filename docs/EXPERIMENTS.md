@@ -354,7 +354,8 @@ otherwise the same data, steps and selection:
 | `pfn_colset_multi_cap` | at most 3,136 support tokens instead of 1,536, i.e. all of k = 16; 2 micro-batches of 4 episodes per step (8 at once runs out of memory) | Does it gain from k = 16 once it has seen that much support? |
 | `pfn_colset` | trained and selected on TerraMind-base alone | How much does holding base out cost (in-distribution reference, as 6a and 7a)? |
 
-They are evaluated like 9a: base val and test, and the in-training tasks on every encoder.
+They are evaluated like 9a: base val and test, and the in-training tasks on every encoder. Results (2026-12-15):
+[RESULTS.md](RESULTS.md#9a-ablations-run-2026-12-11-to-12-evaluated-2026-12-15).
 
 ## Experiment 10: a different encoder (AlphaEarth)
 
@@ -523,6 +524,26 @@ E="--encoders terramind_v1_tiny terramind_v1_small terramind_v1_large"
 sbatch jobs/pfn_colset.sbatch --config configs/pfn_colset_rank.yaml --name pfn_colset_multi_rank $E
 sbatch --time=72:00:00 jobs/pfn_colset.sbatch --config configs/pfn_colset_cap.yaml --name pfn_colset_multi_cap $E
 sbatch jobs/pfn_colset.sbatch --name pfn_colset --encoders terramind_v1_base
+# their evaluation on base, with 9a itself as the reference (2026-12-15)
+R='--decoder-runs --tabular-run= --linear-probe= --seg-runs
+   --colset-runs pfn_colset_multi pfn_colset_multi_rank pfn_colset_multi_cap pfn_colset'
+sbatch --time=16:00:00 jobs/eval_pfn.sbatch --split val --out report_exp9a_abl $R      # also --split test
+```
+
+```bash
+# exp 11 (2026-12-15): cheaper frozen TabPFN-3.5, val P1 + P2, one job per variant
+C='--split val --sections P1 P2 --decoder-runs --tabular-run= --linear-probe= --seg-runs --tabpfn
+   --tabpfn-kw {"fit_mode":"fit_with_cache"}'
+sbatch --time=16:00:00 jobs/eval_pfn.sbatch $C --out report_exp11_s4_pca64 --tabpfn-name tabpfn_3.5_s4_pca64 \
+    --tabpfn-pca 64 --query-stride 4 --similarity-runs pfn_similarity
+sbatch --time=16:00:00 jobs/eval_pfn.sbatch $C --out report_exp11_g14 --tabpfn-name tabpfn_3.5_g14 --tabpfn-grid 14
+sbatch --time=16:00:00 jobs/eval_pfn.sbatch $C --out report_exp11_g14_pca64 --tabpfn-name tabpfn_3.5_g14_pca64 \
+    --tabpfn-grid 14 --tabpfn-pca 64 --similarity-runs pfn_similarity                    # also pca32, pca128 (no sim)
+# the chosen variant g14_pca64 (2026-12-16): val sweep + controls, and test
+G='--decoder-runs --tabular-run= --linear-probe= --seg-runs --similarity-runs pfn_similarity --tabpfn
+   --tabpfn-kw {"fit_mode":"fit_with_cache"} --tabpfn-name tabpfn_3.5_g14_pca64 --tabpfn-grid 14 --tabpfn-pca 64'
+sbatch --time=04:00:00 jobs/eval_pfn.sbatch --split val --sections sweep controls --out report_exp11_g14_pca64_ctrl $G
+sbatch --time=04:00:00 jobs/eval_pfn.sbatch --split test --out report_exp11_g14_pca64_test $G
 ```
 
 ```bash
